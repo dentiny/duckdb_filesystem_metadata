@@ -101,7 +101,8 @@ file(
   "${CMAKE_CURRENT_SOURCE_DIR}/rust/src/*.rs"
   "${CMAKE_CURRENT_SOURCE_DIR}/rust/include/*.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml"
-  "${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.lock")
+  "${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.lock"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ui/*")
 
 add_custom_command(
   OUTPUT "${FS_METADATA_RUST_LIB}"

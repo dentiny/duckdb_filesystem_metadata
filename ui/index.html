@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DuckDB Filesystem Metadata Viewer</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+          </svg>
+        </span>
+        <span><strong>DuckDB</strong> FS Metadata</span>
+      </div>
+      <div class="connection-uri" id="topbar-uri">
+        <span class="status-dot"></span><span id="topbar-uri-text">Locations</span>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="btn-home">Locations</button>
+        <button type="button" id="btn-settings">Storage Config</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="config-drawer" id="config-drawer" hidden>
+        <div class="config-grid">
+          <label>Catalog Name<input type="text" id="cfg-catalog" placeholder="(default)" /></label>
+          <label>S3 / OCI Endpoint<input type="text" id="cfg-endpoint" placeholder="https://..." /></label>
+          <label>Region<input type="text" id="cfg-region" placeholder="us-east-1" /></label>
+          <label>Access Key ID<input type="text" id="cfg-access-key" autocomplete="off" /></label>
+          <label>Secret Access Key<input type="password" id="cfg-secret-key" autocomplete="off" /></label>
+        </div>
+      </section>
+
+      <!-- Home / Locations View -->
+      <section id="home-view" class="browser-panel">
+        <div class="browser-heading">
+          <div>
+            <span class="eyebrow">Storage Explorer</span>
+            <h1>Browse Directory or Bucket</h1>
+            <p>Enter a local directory path or S3 / OCI bucket URI to inspect entries and cached recursive directory metadata.</p>
+          </div>
+          <div class="heading-actions">
+            <button type="button" class="secondary-button" id="btn-refresh-roots">Refresh Cached Roots</button>
+          </div>
+        </div>
+
+        <form class="connector-form" id="open-form">
+          <label for="open-path-input">Directory Path or Bucket URI</label>
+          <div class="connector-row">
+            <div class="connector-input">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>
+              </svg>
+              <input type="text" id="open-path-input" placeholder="/path/to/dir or s3://bucket/prefix or oci://bucket/prefix" required />
+            </div>
+            <button type="submit" class="primary-button">Open</button>
+            <button type="button" class="secondary-button tall-button" id="btn-open-and-scan">Scan &amp; Open</button>
+          </div>
+        </form>
+
+        <div class="error-banner" id="home-error" hidden>
+          <span id="home-error-text"></span>
+        </div>
+
+        <div class="section-divider">Cached Directories in DuckDB</div>
+        <div class="table-wrap">
+          <table class="root-table">
+            <thead>
+              <tr>
+                <th>Path</th>
+                <th>Total Size</th>
+                <th>File Count</th>
+              </tr>
+            </thead>
+            <tbody id="roots-tbody"></tbody>
+          </table>
+          <div class="empty-state" id="roots-empty" hidden>No cached directories yet. Open a path and click Populate Cache to index it.</div>
+        </div>
+      </section>
+
+      <!-- Directory Browser View -->
+      <section id="browser-view" hidden>
+        <div class="path-row">
+          <nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav>
+          <form class="absolute-path-jump" id="jump-form">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+            </svg>
+            <input type="text" id="jump-input" placeholder="Jump to path or bucket URI..." />
+            <button type="submit" title="Open path" aria-label="Open path">&rarr;</button>
+          </form>
+        </div>
+
+        <div class="browser-panel">
+          <div class="browser-heading">
+            <div class="heading-meta">
+              <span class="eyebrow" id="dir-eyebrow">Directory</span>
+              <h1 id="dir-title">/</h1>
+              <p id="dir-subtitle"></p>
+            </div>
+            <div class="heading-actions">
+              <button type="button" class="attr-trigger" id="btn-current-attrs" hidden></button>
+              <button type="button" class="primary-button compact-button" id="btn-populate">Populate Cache</button>
+              <button type="button" class="secondary-button" id="btn-refresh">Refresh</button>
+            </div>
+          </div>
+
+          <div class="notice-banner" id="browser-notice" hidden></div>
+          <div class="error-banner" id="browser-error" hidden>
+            <span id="browser-error-text"></span>
+            <button type="button" id="btn-retry">Retry</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="entries-table">
+              <thead>
+                <tr>
+                  <th><button type="button" data-sort="name">Name <span class="sort-indicator"></span></button></th>
+                  <th><button type="button" data-sort="kind">Type <span class="sort-indicator"></span></button></th>
+                  <th><button type="button" data-sort="size_bytes">Size <span class="sort-indicator"></span></button></th>
+                  <th><button type="button" data-sort="created_at">Created <span class="sort-indicator"></span></button></th>
+                  <th><button type="button" data-sort="modified_at">Modified <span class="sort-indicator"></span></button></th>
+                  <th class="attributes-header">Attributes</th>
+                  <th class="actions-header">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="entries-tbody"></tbody>
+            </table>
+            <div class="table-loading" id="entries-loading" hidden>Loading directory...</div>
+            <div class="empty-state" id="entries-empty" hidden>This directory is empty.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Directory Attributes Modal -->
+  <div class="modal-backdrop" id="attr-modal" hidden role="presentation">
+    <section class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Directory Attributes</span>
+          <h2 id="modal-title"></h2>
+          <p id="modal-path"></p>
+        </div>
+        <button type="button" class="modal-close" id="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="attr-section">
+          <h3>Summary</h3>
+          <dl class="attr-grid">
+            <dt>Total size</dt>
+            <dd id="modal-size"></dd>
+            <dt>File count</dt>
+            <dd id="modal-files"></dd>
+          </dl>
+        </div>
+        <div class="attr-section">
+          <h3>File Size Distribution</h3>
+          <div class="percentile-grid" id="modal-percentiles"></div>
+          <p class="attr-empty" id="modal-percentiles-empty" hidden>No files recorded in this directory.</p>
+        </div>
+        <div class="attr-section">
+          <h3>Timestamps</h3>
+          <dl class="attr-grid">
+            <dt>Directory created</dt>
+            <dd id="modal-created"></dd>
+            <dt>Directory modified</dt>
+            <dd id="modal-modified"></dd>
+            <dt>Oldest file modified</dt>
+            <dd id="modal-oldest"></dd>
+            <dt>Latest file modified</dt>
+            <dd id="modal-latest"></dd>
+          </dl>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
