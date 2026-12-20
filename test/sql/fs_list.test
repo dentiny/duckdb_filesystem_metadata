@@ -1,0 +1,41 @@
+# name: test/sql/fs_list.test
+# description: test fs_list joining live file stats with cached directory stats
+# group: [sql]
+
+require filesystem_metadata
+require duck_schema
+
+statement ok
+CALL fs_metadata_init();
+
+statement ok
+INSERT INTO _fs_metadata.dir_metadata (path, stats, listing, recursive_size_sketch, scan_id)
+VALUES (
+    'src',
+    {
+        'size_bytes': 12345::UBIGINT,
+        'file_count': 7::UBIGINT,
+        'mtime_sec': 1700000000::BIGINT,
+        'mtime_nsec': 0::BIGINT,
+        'created_at_sec': 1690000000::BIGINT,
+        'oldest_file_mtime_sec': 1695000000::BIGINT,
+        'latest_file_mtime_sec': 1700000000::BIGINT,
+        'size_p50': 1024::UBIGINT,
+        'size_p75': 2048::UBIGINT,
+        'size_p90': 4096::UBIGINT,
+        'size_p99': 8192::UBIGINT,
+        'size_p100': 8192::UBIGINT
+    },
+    NULL,
+    NULL,
+    1::BIGINT
+);
+
+query IIIII
+SELECT name, kind, is_cached, size_bytes > 0, file_count
+FROM fs_list('.')
+WHERE name IN ('CMakeLists.txt', 'src')
+ORDER BY name;
+----
+CMakeLists.txt	file	false	true	NULL
+src	directory	true	true	7
