@@ -127,4 +127,17 @@ MetadataSchemaStatus MetadataSchemaManager::EnsureMigrated(ClientContext &contex
 	return status;
 }
 
+void MetadataSchemaManager::EnsureMigratedOnLoad(DatabaseInstance &db) {
+	Connection conn(db);
+	auto default_catalog = DatabaseManager::TryGetDefaultDatabase(*conn.context);
+	if (default_catalog.empty()) {
+		return;
+	}
+	auto attached_db = DatabaseManager::Get(db).GetDatabase(default_catalog);
+	if (!attached_db || attached_db->IsReadOnly()) {
+		return;
+	}
+	EnsureMigrated(*conn.context, attached_db->GetName().GetIdentifierName());
+}
+
 } // namespace duckdb

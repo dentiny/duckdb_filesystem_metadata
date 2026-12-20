@@ -9,6 +9,7 @@ namespace duckdb {
 
 class ClientContext;
 class Connection;
+class DatabaseInstance;
 
 struct MetadataSchemaMigration {
 	int64_t version;
@@ -40,6 +41,7 @@ public:
 
 	static int64_t GetCurrentVersion(ClientContext &context, const string &catalog_name = "");
 	static MetadataSchemaStatus EnsureMigrated(ClientContext &context, const string &catalog_name = "");
+	static void EnsureMigratedOnLoad(DatabaseInstance &db);
 };
 
 } // namespace duckdb
