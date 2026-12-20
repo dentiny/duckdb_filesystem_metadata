@@ -7,8 +7,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::OnceLock;
 
-use scan::ScannedDir;
+use dir_metadata::{DirMetadata, Listing};
 use storage::{EntryInfo, PathKind, StorageConfig};
+use util::{to_epoch, to_epoch_ns};
 
 #[repr(C)]
 pub struct FsMetaStorageConfig {
@@ -47,6 +48,27 @@ impl Default for FsMetaEntry {
             has_modified_at: false,
         }
     }
+}
+
+#[repr(C)]
+pub struct FsMetaDirStats {
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub mtime_sec: i64,
+    pub mtime_nsec: i64,
+    pub has_mtime: bool,
+    pub created_at_sec: i64,
+    pub has_created_at: bool,
+    pub oldest_file_mtime_sec: i64,
+    pub has_oldest_file_mtime: bool,
+    pub latest_file_mtime_sec: i64,
+    pub has_latest_file_mtime: bool,
+    pub has_percentiles: bool,
+    pub size_p50: u64,
+    pub size_p75: u64,
+    pub size_p90: u64,
+    pub size_p99: u64,
+    pub size_p100: u64,
 }
 
 #[repr(C)]
@@ -111,23 +133,7 @@ impl Default for FsMetaScannedListing {
 #[repr(C)]
 pub struct FsMetaScannedDir {
     pub path: *const c_char,
-    pub size_bytes: u64,
-    pub file_count: u64,
-    pub mtime_sec: i64,
-    pub mtime_nsec: i64,
-    pub has_mtime: bool,
-    pub created_at_sec: i64,
-    pub has_created_at: bool,
-    pub oldest_file_mtime_sec: i64,
-    pub has_oldest_file_mtime: bool,
-    pub latest_file_mtime_sec: i64,
-    pub has_latest_file_mtime: bool,
-    pub has_percentiles: bool,
-    pub size_p50: u64,
-    pub size_p75: u64,
-    pub size_p90: u64,
-    pub size_p99: u64,
-    pub size_p100: u64,
+    pub stats: FsMetaDirStats,
     pub recursive_size_sketch: *const u8,
     pub recursive_size_sketch_len: usize,
     pub has_listing: bool,
@@ -217,6 +223,36 @@ fn to_ffi_entry(info: EntryInfo) -> FsMetaEntry {
     }
 }
 
+fn to_ffi_dir_stats(meta: &DirMetadata) -> FsMetaDirStats {
+    let (mtime_sec, mtime_nsec, has_mtime) = match meta.modified_at.map(to_epoch) {
+        Some((s, ns)) => (s, ns, true),
+        None => (0, 0, false),
+    };
+    let created = meta.created_at.map(|t| to_epoch(t).0);
+    let oldest = meta.oldest_file_modified_at.map(|t| to_epoch(t).0);
+    let latest = meta.latest_file_modified_at.map(|t| to_epoch(t).0);
+    let p = meta.size_percentiles();
+    FsMetaDirStats {
+        size_bytes: meta.total_size,
+        file_count: meta.file_count,
+        mtime_sec,
+        mtime_nsec,
+        has_mtime,
+        created_at_sec: created.unwrap_or(0),
+        has_created_at: created.is_some(),
+        oldest_file_mtime_sec: oldest.unwrap_or(0),
+        has_oldest_file_mtime: oldest.is_some(),
+        latest_file_mtime_sec: latest.unwrap_or(0),
+        has_latest_file_mtime: latest.is_some(),
+        has_percentiles: p.is_some(),
+        size_p50: p.map_or(0, |v| v.p50),
+        size_p75: p.map_or(0, |v| v.p75),
+        size_p90: p.map_or(0, |v| v.p90),
+        size_p99: p.map_or(0, |v| v.p99),
+        size_p100: p.map_or(0, |v| v.p100),
+    }
+}
+
 unsafe fn free_entry(entry: &mut FsMetaEntry) {
     unsafe {
         free_c_string(&mut entry.name);
@@ -233,70 +269,66 @@ fn run_ffi<T>(f: impl FnOnce() -> Result<T, String>, on_err: impl FnOnce(String)
 }
 
 fn invoke_scan_callback(
-    dir: ScannedDir,
+    path: String,
+    meta: &DirMetadata,
+    listing: Option<&Listing>,
     cb: unsafe extern "C" fn(*const FsMetaScannedDir, *mut c_void) -> bool,
     user_data: *mut c_void,
 ) -> Result<(), String> {
-    let path_c = c_string(dir.path);
-    let (rec_sketch_ptr, rec_sketch_len) = slice_parts(dir.recursive_size_sketch.as_deref());
-    let (mtime_sec, mtime_nsec, has_mtime) = match dir.mtime {
-        Some((s, ns)) => (s, ns, true),
-        None => (0, 0, false),
-    };
-    let (has_percentiles, p50, p75, p90, p99, p100) = match dir.percentiles {
-        Some(p) => (true, p.p50, p.p75, p.p90, p.p99, p.p100),
-        None => (false, 0, 0, 0, 0, 0),
-    };
+    let path_c = c_string(path);
+    let rec_sketch = meta.size_sketch_bytes();
+    let (rec_sketch_ptr, rec_sketch_len) = slice_parts(rec_sketch.as_deref());
 
-    let subdir_names_c = dir.listing.as_ref().map(|l| c_string(l.subdir_names.clone()));
-    let (has_listing, listing_ffi) = match (&dir.listing, &subdir_names_c) {
-        (Some(l), Some(names_c)) => {
-            let (sketch_ptr, sketch_len) = slice_parts(l.size_sketch.as_deref());
-            (
-                true,
-                FsMetaScannedListing {
-                    subdir_names: names_c.as_ptr(),
-                    created_at_ns: l.created_at_ns.unwrap_or(0),
-                    has_created_at_ns: l.created_at_ns.is_some(),
-                    modified_at_ns: l.modified_at_ns.unwrap_or(0),
-                    has_modified_at_ns: l.modified_at_ns.is_some(),
-                    file_size_bytes: l.file_size_bytes,
-                    file_count: l.file_count,
-                    file_created_at_ns: l.file_created_at_ns.unwrap_or(0),
-                    has_file_created_at_ns: l.file_created_at_ns.is_some(),
-                    file_modified_at_ns: l.file_modified_at_ns.unwrap_or(0),
-                    has_file_modified_at_ns: l.file_modified_at_ns.is_some(),
-                    oldest_file_modified_at_ns: l.oldest_file_modified_at_ns.unwrap_or(0),
-                    has_oldest_file_modified_at_ns: l.oldest_file_modified_at_ns.is_some(),
-                    latest_file_modified_at_ns: l.latest_file_modified_at_ns.unwrap_or(0),
-                    has_latest_file_modified_at_ns: l.latest_file_modified_at_ns.is_some(),
-                    size_sketch: sketch_ptr,
-                    size_sketch_len: sketch_len,
-                },
-            )
-        }
-        _ => (false, FsMetaScannedListing::default()),
+    let mut subdir_names_c = None;
+    let mut listing_sketch = None;
+    let (has_listing, listing_ffi) = if let Some(l) = listing {
+        let mut names: Vec<&str> = l
+            .subdirs
+            .iter()
+            .filter_map(|p| p.rsplit('/').next())
+            .filter(|n| !n.is_empty())
+            .collect();
+        names.sort_unstable();
+        let names_c = subdir_names_c.insert(c_string(names.join("\n")));
+        listing_sketch = l.files.size_sketch_bytes();
+        let (sketch_ptr, sketch_len) = slice_parts(listing_sketch.as_deref());
+
+        let created = l.created_at.map(to_epoch_ns);
+        let modified = l.modified_at.map(to_epoch_ns);
+        let f_created = l.files.created_at.map(to_epoch_ns);
+        let f_modified = l.files.modified_at.map(to_epoch_ns);
+        let f_oldest = l.files.oldest_file_modified_at.map(to_epoch_ns);
+        let f_latest = l.files.latest_file_modified_at.map(to_epoch_ns);
+
+        (
+            true,
+            FsMetaScannedListing {
+                subdir_names: names_c.as_ptr(),
+                created_at_ns: created.unwrap_or(0),
+                has_created_at_ns: created.is_some(),
+                modified_at_ns: modified.unwrap_or(0),
+                has_modified_at_ns: modified.is_some(),
+                file_size_bytes: l.files.total_size,
+                file_count: l.files.file_count,
+                file_created_at_ns: f_created.unwrap_or(0),
+                has_file_created_at_ns: f_created.is_some(),
+                file_modified_at_ns: f_modified.unwrap_or(0),
+                has_file_modified_at_ns: f_modified.is_some(),
+                oldest_file_modified_at_ns: f_oldest.unwrap_or(0),
+                has_oldest_file_modified_at_ns: f_oldest.is_some(),
+                latest_file_modified_at_ns: f_latest.unwrap_or(0),
+                has_latest_file_modified_at_ns: f_latest.is_some(),
+                size_sketch: sketch_ptr,
+                size_sketch_len: sketch_len,
+            },
+        )
+    } else {
+        (false, FsMetaScannedListing::default())
     };
 
     let ffi_dir = FsMetaScannedDir {
         path: path_c.as_ptr(),
-        size_bytes: dir.size_bytes,
-        file_count: dir.file_count,
-        mtime_sec,
-        mtime_nsec,
-        has_mtime,
-        created_at_sec: dir.created_at_sec.unwrap_or(0),
-        has_created_at: dir.created_at_sec.is_some(),
-        oldest_file_mtime_sec: dir.oldest_file_mtime_sec.unwrap_or(0),
-        has_oldest_file_mtime: dir.oldest_file_mtime_sec.is_some(),
-        latest_file_mtime_sec: dir.latest_file_mtime_sec.unwrap_or(0),
-        has_latest_file_mtime: dir.latest_file_mtime_sec.is_some(),
-        has_percentiles,
-        size_p50: p50,
-        size_p75: p75,
-        size_p90: p90,
-        size_p99: p99,
-        size_p100: p100,
+        stats: to_ffi_dir_stats(meta),
         recursive_size_sketch: rec_sketch_ptr,
         recursive_size_sketch_len: rec_sketch_len,
         has_listing,
@@ -407,11 +439,13 @@ pub unsafe extern "C" fn fs_meta_scan_dir(
             let raw_path = unsafe { opt_c_str(root_path) }.ok_or("root_path cannot be null or empty")?;
             let cb = callback.ok_or("callback cannot be null")?;
             let cfg = unsafe { parse_config(config) };
-            // Wrap raw pointer in usize so the closure stays Send across block_on.
             let user_data_addr = user_data as usize;
-            let summary = runtime()?.block_on(scan::scan_dir(&raw_path, concurrency, &cfg, |dir| {
-                invoke_scan_callback(dir, cb, user_data_addr as *mut c_void)
-            }))?;
+            let summary = runtime()?.block_on(scan::scan_dir(
+                &raw_path,
+                concurrency,
+                &cfg,
+                |path, meta, listing| invoke_scan_callback(path, meta, listing, cb, user_data_addr as *mut c_void),
+            ))?;
             Ok(FsMetaScanResult {
                 normalized_root: to_c_string(summary.normalized_root),
                 dirs_scanned: summary.dirs_scanned,

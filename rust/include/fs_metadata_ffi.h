@@ -34,6 +34,26 @@ typedef struct FsMetaEntry {
 	bool has_modified_at;
 } FsMetaEntry;
 
+typedef struct FsMetaDirStats {
+	uint64_t size_bytes;
+	uint64_t file_count;
+	int64_t mtime_sec;
+	int64_t mtime_nsec;
+	bool has_mtime;
+	int64_t created_at_sec;
+	bool has_created_at;
+	int64_t oldest_file_mtime_sec;
+	bool has_oldest_file_mtime;
+	int64_t latest_file_mtime_sec;
+	bool has_latest_file_mtime;
+	bool has_percentiles;
+	uint64_t size_p50;
+	uint64_t size_p75;
+	uint64_t size_p90;
+	uint64_t size_p99;
+	uint64_t size_p100;
+} FsMetaDirStats;
+
 typedef struct FsMetaStatResult {
 	FsMetaEntry entry;
 	char *error_message;
@@ -68,23 +88,7 @@ typedef struct FsMetaScannedListing {
 
 typedef struct FsMetaScannedDir {
 	const char *path;
-	uint64_t size_bytes;
-	uint64_t file_count;
-	int64_t mtime_sec;
-	int64_t mtime_nsec;
-	bool has_mtime;
-	int64_t created_at_sec;
-	bool has_created_at;
-	int64_t oldest_file_mtime_sec;
-	bool has_oldest_file_mtime;
-	int64_t latest_file_mtime_sec;
-	bool has_latest_file_mtime;
-	bool has_percentiles;
-	uint64_t size_p50;
-	uint64_t size_p75;
-	uint64_t size_p90;
-	uint64_t size_p99;
-	uint64_t size_p100;
+	FsMetaDirStats stats;
 	const uint8_t *recursive_size_sketch;
 	size_t recursive_size_sketch_len;
 	bool has_listing;

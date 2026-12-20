@@ -31,8 +31,8 @@ bool MetadataTableExists(Connection &conn, const string &catalog_name) {
 	return chunk && chunk->size() > 0;
 }
 
-CachedDirStats ExtractStatsRow(DataChunk &chunk, idx_t row) {
-	CachedDirStats stats;
+FsMetaDirStats ExtractStatsRow(DataChunk &chunk, idx_t row) {
+	FsMetaDirStats stats {};
 	stats.size_bytes = chunk.GetValue(1, row).GetValue<uint64_t>();
 	stats.file_count = chunk.GetValue(2, row).GetValue<uint64_t>();
 
@@ -81,9 +81,9 @@ CachedDirStats ExtractStatsRow(DataChunk &chunk, idx_t row) {
 
 } // namespace
 
-unordered_map<string, CachedDirStats> LookupCachedDirStats(ClientContext &context, const string &catalog_name,
+unordered_map<string, FsMetaDirStats> LookupCachedDirStats(ClientContext &context, const string &catalog_name,
                                                            const vector<string> &paths) {
-	unordered_map<string, CachedDirStats> out;
+	unordered_map<string, FsMetaDirStats> out;
 	if (paths.empty()) {
 		return out;
 	}
