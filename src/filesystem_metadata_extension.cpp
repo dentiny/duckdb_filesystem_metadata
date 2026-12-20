@@ -2,6 +2,7 @@
 
 #include "filesystem_metadata_extension.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "metadata_schema.hpp"
 #include "populate_functions.hpp"
 #include "schema_functions.hpp"
 #include "stat_functions.hpp"
@@ -14,6 +15,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterStatFunctions(loader);
 	RegisterPopulateFunctions(loader);
 	RegisterUiFunctions(loader);
+	MetadataSchemaManager::EnsureMigratedOnLoad(loader.GetDatabaseInstance());
 }
 
 void FilesystemMetadataExtension::Load(ExtensionLoader &loader) {

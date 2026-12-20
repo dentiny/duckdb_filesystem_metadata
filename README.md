@@ -35,19 +35,16 @@ Start DuckDB against a persistent `.duckdb` file so your cached directory metada
 duckdb metadata_cache.duckdb
 ```
 
-### 1. Load extensions and initialize the metadata schema
+### 1. Load extensions
 
-`filesystem_metadata` uses the [`duck_schema`](https://github.com/dentiny/duckdb_schema_management) community extension to version and migrate its `_fs_metadata.dir_metadata` table:
+`filesystem_metadata` uses [`duck_schema`](https://github.com/dentiny/duckdb_schema_management) to automatically create and migrate its `_fs_metadata.dir_metadata` table when the extension is loaded:
 
 ```sql
 INSTALL duck_schema FROM community;
 LOAD duck_schema;
 LOAD filesystem_metadata;
 
--- Initialize (or migrate) _fs_metadata.dir_metadata; idempotent
-SELECT * FROM fs_metadata_init();
-
--- Check current schema version
+-- Check current schema version (automatically initialized on load)
 SELECT * FROM fs_metadata_schema_version();
 ```
 
@@ -160,7 +157,6 @@ Click any cached directory's file-count pill to inspect its recursive summary, *
 
 | Function | Description | Key Parameters |
 | --- | --- | --- |
-| `fs_metadata_init()` | Creates or migrates `_fs_metadata.dir_metadata` via `duck_schema`. | `catalog_name` |
 | `fs_metadata_schema_version()` | Returns current and target metadata schema version. | `catalog_name` |
 | `fs_populate_cache(root_path)` | Scans `root_path` (full mode) or `target_dir` + ancestors (subtree mode) into `_fs_metadata.dir_metadata`. | `target_dir`, `concurrency`, `catalog_name` |
 | `fs_stat(path)` | Live stat for files/objects; cache-only recursive stats lookup for directories. | `catalog_name` |

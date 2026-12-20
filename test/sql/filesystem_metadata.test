@@ -4,24 +4,17 @@
 
 require filesystem_metadata
 
-require duck_schema
-
-# Schema init, idempotency, and version check
-query IIIIIII
-SELECT catalog_name, schema_name, table_name, previous_version, current_version, target_version, migrations_applied
-FROM fs_metadata_init();
+# Schema is automatically created/migrated on extension load
+query IIIIII
+SELECT catalog_name, schema_name, table_name, current_version, target_version, up_to_date
+FROM fs_metadata_schema_version();
 ----
-memory	_fs_metadata	dir_metadata	0	1	1	1
+memory	_fs_metadata	dir_metadata	1	1	true
 
-query II
-SELECT migrations_applied, current_version FROM fs_metadata_init();
+query I
+SELECT COUNT(*) FROM _fs_metadata.dir_metadata;
 ----
-0	1
-
-query II
-SELECT current_version, up_to_date FROM fs_metadata_schema_version();
-----
-1	true
+0
 
 # Live file stat and uncached directory stat
 query III
