@@ -98,7 +98,8 @@ file(
   CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/rust/src/*.rs"
   "${CMAKE_CURRENT_SOURCE_DIR}/rust/include/*.h"
-  "${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml")
+  "${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml"
+  "${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.lock")
 
 add_custom_command(
   OUTPUT "${FS_METADATA_RUST_LIB}"
