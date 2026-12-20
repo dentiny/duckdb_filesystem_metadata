@@ -1,10 +1,9 @@
 #pragma once
 
-#include "duckdb.hpp"
+#include "duckdb/common/string.hpp"
+#include "duckdb/common/vector.hpp"
 
 #include <cstdint>
-#include <string>
-#include <vector>
 
 namespace duckdb {
 

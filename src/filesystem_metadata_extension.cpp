@@ -1,7 +1,7 @@
 #define DUCKDB_EXTENSION_MAIN
 
 #include "filesystem_metadata_extension.hpp"
-#include "duckdb.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "schema_functions.hpp"
 
 namespace duckdb {

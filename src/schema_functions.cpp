@@ -1,6 +1,8 @@
 #include "schema_functions.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "metadata_schema.hpp"
 

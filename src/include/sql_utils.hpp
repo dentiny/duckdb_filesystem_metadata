@@ -1,8 +1,7 @@
 #pragma once
 
-#include "duckdb.hpp"
-
-#include <string>
+#include "duckdb/common/string.hpp"
+#include "duckdb/common/unique_ptr.hpp"
 
 namespace duckdb {
 
