@@ -82,31 +82,33 @@ void ApplyCachedStats(StatRow &row, const FsMetaDirStats &cached) {
 	}
 }
 
-void AppendStatSchema(vector<string> &names, vector<LogicalType> &types) {
-	names.insert(names.end(), {"path", "kind", "is_cached", "size_bytes", "file_count", "created_at", "modified_at",
-	                           "oldest_file_modified_at", "latest_file_modified_at", "size_p50", "size_p75", "size_p90",
-	                           "size_p99", "size_p100"});
+void AppendStatSchema(vector<Identifier> &names, vector<LogicalType> &types) {
+	for (const char *col : {"path", "kind", "is_cached", "size_bytes", "file_count", "created_at", "modified_at",
+	                        "oldest_file_modified_at", "latest_file_modified_at", "size_p50", "size_p75", "size_p90",
+	                        "size_p99", "size_p100"}) {
+		names.emplace_back(col);
+	}
 	types.insert(types.end(), {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN, LogicalType::UBIGINT,
 	                           LogicalType::UBIGINT, LogicalType::TIMESTAMP, LogicalType::TIMESTAMP,
 	                           LogicalType::TIMESTAMP, LogicalType::TIMESTAMP, LogicalType::UBIGINT,
 	                           LogicalType::UBIGINT, LogicalType::UBIGINT, LogicalType::UBIGINT, LogicalType::UBIGINT});
 }
 
-void WriteStatColumns(DataChunk &output, idx_t row_idx, idx_t col_offset, const StatRow &row) {
-	output.SetValue(col_offset + 0, row_idx, Value(row.path));
-	output.SetValue(col_offset + 1, row_idx, Value(row.kind));
-	output.SetValue(col_offset + 2, row_idx, Value::BOOLEAN(row.is_cached));
-	output.SetValue(col_offset + 3, row_idx, row.size_bytes);
-	output.SetValue(col_offset + 4, row_idx, row.file_count);
-	output.SetValue(col_offset + 5, row_idx, row.created_at);
-	output.SetValue(col_offset + 6, row_idx, row.modified_at);
-	output.SetValue(col_offset + 7, row_idx, row.oldest_file_modified_at);
-	output.SetValue(col_offset + 8, row_idx, row.latest_file_modified_at);
-	output.SetValue(col_offset + 9, row_idx, row.size_p50);
-	output.SetValue(col_offset + 10, row_idx, row.size_p75);
-	output.SetValue(col_offset + 11, row_idx, row.size_p90);
-	output.SetValue(col_offset + 12, row_idx, row.size_p99);
-	output.SetValue(col_offset + 13, row_idx, row.size_p100);
+void AppendStatColumns(DataChunk &output, idx_t col_offset, const StatRow &row) {
+	output.data[col_offset + 0].Append(Value(row.path));
+	output.data[col_offset + 1].Append(Value(row.kind));
+	output.data[col_offset + 2].Append(Value::BOOLEAN(row.is_cached));
+	output.data[col_offset + 3].Append(row.size_bytes);
+	output.data[col_offset + 4].Append(row.file_count);
+	output.data[col_offset + 5].Append(row.created_at);
+	output.data[col_offset + 6].Append(row.modified_at);
+	output.data[col_offset + 7].Append(row.oldest_file_modified_at);
+	output.data[col_offset + 8].Append(row.latest_file_modified_at);
+	output.data[col_offset + 9].Append(row.size_p50);
+	output.data[col_offset + 10].Append(row.size_p75);
+	output.data[col_offset + 11].Append(row.size_p90);
+	output.data[col_offset + 12].Append(row.size_p99);
+	output.data[col_offset + 13].Append(row.size_p100);
 }
 
 // ---------------------------------------------------------------------------
@@ -119,7 +121,7 @@ struct StatBindData : public TableFunctionData {
 };
 
 unique_ptr<FunctionData> StatBind(ClientContext &context, TableFunctionBindInput &input,
-                                  vector<LogicalType> &return_types, vector<string> &names) {
+                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	if (input.inputs[0].IsNull()) {
 		throw InvalidInputException("path cannot be NULL");
 	}
@@ -155,8 +157,8 @@ void StatExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 		}
 	}
 
-	WriteStatColumns(output, 0, 0, row);
-	output.SetCardinality(1);
+	AppendStatColumns(output, 0, row);
+	output.CheckCardinality(1);
 }
 
 // ---------------------------------------------------------------------------
@@ -176,7 +178,7 @@ struct ListGlobalState : public GlobalTableFunctionState {
 };
 
 unique_ptr<FunctionData> ListBind(ClientContext &context, TableFunctionBindInput &input,
-                                  vector<LogicalType> &return_types, vector<string> &names) {
+                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	if (input.inputs[0].IsNull()) {
 		throw InvalidInputException("dir_path cannot be NULL");
 	}
@@ -185,7 +187,7 @@ unique_ptr<FunctionData> ListBind(ClientContext &context, TableFunctionBindInput
 	bind_data->catalog_name = ExtractOptionalStringParam(input.named_parameters, "catalog_name");
 	bind_data->limit = static_cast<idx_t>(ExtractOptionalIntParam(input.named_parameters, "limit", DEFAULT_LIST_LIMIT));
 
-	names.push_back("name");
+	names.emplace_back("name");
 	return_types.push_back(LogicalType::VARCHAR);
 	AppendStatSchema(names, return_types);
 	return std::move(bind_data);
@@ -236,23 +238,25 @@ void ListExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 	const idx_t count = std::min<idx_t>(remaining, STANDARD_VECTOR_SIZE);
 	for (idx_t i = 0; i < count; i++) {
 		const auto &row = gstate.rows[gstate.offset + i];
-		output.SetValue(0, i, Value(row.name));
-		WriteStatColumns(output, i, 1, row);
+		output.data[0].Append(Value(row.name));
+		AppendStatColumns(output, 1, row);
 	}
 	gstate.offset += count;
-	output.SetCardinality(count);
+	output.CheckCardinality(count);
 }
 
 } // namespace
 
 void RegisterStatFunctions(ExtensionLoader &loader) {
 	TableFunction stat_fn("fs_stat", {LogicalType::VARCHAR}, StatExecute, StatBind, InitSingleRowState);
-	stat_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
+	stat_fn.GetSignature().WithTypedKwargs(
+	    "options", [](TypedKwargs &options) { options.Add("catalog_name", LogicalType::VARCHAR); });
 	loader.RegisterFunction(stat_fn);
 
 	TableFunction list_fn("fs_list", {LogicalType::VARCHAR}, ListExecute, ListBind, ListInit);
-	list_fn.named_parameters["limit"] = LogicalType::BIGINT;
-	list_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
+	list_fn.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("limit", LogicalType::BIGINT).Add("catalog_name", LogicalType::VARCHAR);
+	});
 	loader.RegisterFunction(list_fn);
 }
 

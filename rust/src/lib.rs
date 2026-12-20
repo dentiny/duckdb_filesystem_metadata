@@ -346,7 +346,7 @@ fn invoke_scan_callback(
     let (rec_sketch_ptr, rec_sketch_len) = slice_parts(rec_sketch.as_deref());
 
     let mut subdir_names_c = None;
-    let mut listing_sketch = None;
+    let listing_sketch = listing.and_then(|l| l.files.size_sketch_bytes());
     let (has_listing, listing_ffi) = if let Some(l) = listing {
         let mut names: Vec<&str> = l
             .subdirs
@@ -356,7 +356,6 @@ fn invoke_scan_callback(
             .collect();
         names.sort_unstable();
         let names_c = subdir_names_c.insert(c_string(names.join("\n")));
-        listing_sketch = l.files.size_sketch_bytes();
         let (sketch_ptr, sketch_len) = slice_parts(listing_sketch.as_deref());
 
         let created = l.created_at.map(to_epoch_ns);
@@ -543,21 +542,19 @@ pub unsafe extern "C" fn fs_meta_merge_dir_stats(
                 let slice = unsafe { std::slice::from_raw_parts(inputs, count) };
                 for item in slice {
                     let s = &item.stats;
-                    let mut part = DirMetadata {
-                        total_size: s.size_bytes,
-                        file_count: s.file_count,
-                        created_at: s.has_created_at.then(|| from_epoch(s.created_at_sec, 0)).flatten(),
-                        modified_at: s.has_mtime.then(|| from_epoch(s.mtime_sec, s.mtime_nsec)).flatten(),
-                        oldest_file_modified_at: s
-                            .has_oldest_file_mtime
-                            .then(|| from_epoch(s.oldest_file_mtime_sec, 0))
-                            .flatten(),
-                        latest_file_modified_at: s
-                            .has_latest_file_mtime
-                            .then(|| from_epoch(s.latest_file_mtime_sec, 0))
-                            .flatten(),
-                        ..DirMetadata::default()
-                    };
+                    let mut part = DirMetadata::default();
+                    part.total_size = s.size_bytes;
+                    part.file_count = s.file_count;
+                    part.created_at = s.has_created_at.then(|| from_epoch(s.created_at_sec, 0)).flatten();
+                    part.modified_at = s.has_mtime.then(|| from_epoch(s.mtime_sec, s.mtime_nsec)).flatten();
+                    part.oldest_file_modified_at = s
+                        .has_oldest_file_mtime
+                        .then(|| from_epoch(s.oldest_file_mtime_sec, 0))
+                        .flatten();
+                    part.latest_file_modified_at = s
+                        .has_latest_file_mtime
+                        .then(|| from_epoch(s.latest_file_mtime_sec, 0))
+                        .flatten();
                     if !item.size_sketch.is_null() && item.size_sketch_len > 0 {
                         let bytes = unsafe { std::slice::from_raw_parts(item.size_sketch, item.size_sketch_len) };
                         part.set_size_sketch_bytes(bytes)

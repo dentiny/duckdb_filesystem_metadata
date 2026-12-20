@@ -343,7 +343,7 @@ struct PopulateBindData : public TableFunctionData {
 };
 
 unique_ptr<FunctionData> PopulateBind(ClientContext &context, TableFunctionBindInput &input,
-                                      vector<LogicalType> &return_types, vector<string> &names) {
+                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
 	if (input.inputs[0].IsNull()) {
 		throw InvalidInputException("root_path cannot be NULL");
 	}
@@ -458,14 +458,14 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 	const int64_t duration_ms =
 	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
 
-	output.SetValue(0, 0, Value(result_root));
-	output.SetValue(1, 0, Value::BIGINT(scan_id));
-	output.SetValue(2, 0, Value(mode));
-	output.SetValue(3, 0, Value::UBIGINT(dirs_scanned));
-	output.SetValue(4, 0, Value::UBIGINT(files_scanned));
-	output.SetValue(5, 0, Value::UBIGINT(total_bytes));
-	output.SetValue(6, 0, Value::BIGINT(duration_ms));
-	output.SetCardinality(1);
+	output.data[0].Append(Value(result_root));
+	output.data[1].Append(Value::BIGINT(scan_id));
+	output.data[2].Append(Value(mode));
+	output.data[3].Append(Value::UBIGINT(dirs_scanned));
+	output.data[4].Append(Value::UBIGINT(files_scanned));
+	output.data[5].Append(Value::UBIGINT(total_bytes));
+	output.data[6].Append(Value::BIGINT(duration_ms));
+	output.CheckCardinality(1);
 }
 
 } // namespace
@@ -473,9 +473,11 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 void RegisterPopulateFunctions(ExtensionLoader &loader) {
 	TableFunction populate_fn("fs_populate_cache", {LogicalType::VARCHAR}, PopulateExecute, PopulateBind,
 	                          InitSingleRowState);
-	populate_fn.named_parameters["target_dir"] = LogicalType::VARCHAR;
-	populate_fn.named_parameters["concurrency"] = LogicalType::BIGINT;
-	populate_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
+	populate_fn.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("target_dir", LogicalType::VARCHAR)
+		    .Add("concurrency", LogicalType::BIGINT)
+		    .Add("catalog_name", LogicalType::VARCHAR);
+	});
 	loader.RegisterFunction(populate_fn);
 }
 
