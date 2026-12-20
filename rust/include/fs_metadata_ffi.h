@@ -21,20 +21,7 @@ typedef struct FsMetaStorageConfig {
 	const char *secret_access_key;
 } FsMetaStorageConfig;
 
-typedef struct FsMetaStatResult {
-	int32_t kind;
-	char *normalized_path;
-	uint64_t size_bytes;
-	bool has_size;
-	int64_t created_at_sec;
-	bool has_created_at;
-	int64_t modified_at_sec;
-	int64_t modified_at_nsec;
-	bool has_modified_at;
-	char *error_message;
-} FsMetaStatResult;
-
-typedef struct FsMetaListEntry {
+typedef struct FsMetaEntry {
 	char *name;
 	char *path;
 	int32_t kind;
@@ -45,10 +32,15 @@ typedef struct FsMetaListEntry {
 	int64_t modified_at_sec;
 	int64_t modified_at_nsec;
 	bool has_modified_at;
-} FsMetaListEntry;
+} FsMetaEntry;
+
+typedef struct FsMetaStatResult {
+	FsMetaEntry entry;
+	char *error_message;
+} FsMetaStatResult;
 
 typedef struct FsMetaListResult {
-	FsMetaListEntry *entries;
+	FsMetaEntry *entries;
 	size_t count;
 	bool truncated;
 	char *error_message;
