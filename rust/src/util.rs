@@ -8,6 +8,11 @@ pub fn to_epoch(t: SystemTime) -> (i64, i64) {
     }
 }
 
+pub fn to_epoch_ns(t: SystemTime) -> i64 {
+    let (sec, nsec) = to_epoch(t);
+    sec.saturating_mul(1_000_000_000).saturating_add(nsec)
+}
+
 pub fn normalize_local(raw: &str) -> String {
     let is_abs = raw.starts_with('/');
     let parts: Vec<&str> = raw.split('/').filter(|p| !p.is_empty() && *p != ".").collect();

@@ -112,7 +112,7 @@ StatRow RowFromFFIEntry(const FsMetaEntry &entry, const string &fallback_path) {
 	return row;
 }
 
-void ApplyCachedStats(StatRow &row, const CachedDirStats &cached) {
+void ApplyCachedStats(StatRow &row, const FsMetaDirStats &cached) {
 	row.is_cached = true;
 	row.size_bytes = Value::UBIGINT(cached.size_bytes);
 	row.file_count = Value::UBIGINT(cached.file_count);
