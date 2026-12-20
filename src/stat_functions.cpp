@@ -8,9 +8,13 @@
 #include "fs_metadata_ffi.h"
 #include "metadata_cache.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 namespace {
+
+constexpr idx_t DEFAULT_LIST_LIMIT = 10000;
 
 struct StorageConfigParams {
 	string catalog_name;
@@ -62,7 +66,19 @@ struct StatResultGuard {
 	StatResultGuard &operator=(const StatResultGuard &) = delete;
 };
 
+struct ListResultGuard {
+	FsMetaListResult res;
+	explicit ListResultGuard(FsMetaListResult r) : res(r) {
+	}
+	~ListResultGuard() {
+		fs_meta_free_list_result(&res);
+	}
+	ListResultGuard(const ListResultGuard &) = delete;
+	ListResultGuard &operator=(const ListResultGuard &) = delete;
+};
+
 struct StatRow {
+	string name;
 	string path;
 	string kind;
 	bool is_cached = false;
@@ -81,6 +97,7 @@ struct StatRow {
 
 StatRow RowFromFFIEntry(const FsMetaEntry &entry, const string &fallback_path) {
 	StatRow row;
+	row.name = entry.name ? string(entry.name) : "";
 	row.path = entry.path ? string(entry.path) : fallback_path;
 	row.kind = (entry.kind == FS_META_KIND_DIRECTORY) ? "directory" : "file";
 	if (entry.kind == FS_META_KIND_FILE && entry.has_size) {
@@ -120,6 +137,45 @@ void ApplyCachedStats(StatRow &row, const CachedDirStats &cached) {
 	}
 }
 
+void AppendStatSchema(vector<string> &names, vector<LogicalType> &types) {
+	names.insert(names.end(), {"path", "kind", "is_cached", "size_bytes", "file_count", "created_at", "modified_at",
+	                           "oldest_file_modified_at", "latest_file_modified_at", "size_p50", "size_p75", "size_p90",
+	                           "size_p99", "size_p100"});
+	types.insert(types.end(), {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN, LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT, LogicalType::TIMESTAMP, LogicalType::TIMESTAMP,
+	                           LogicalType::TIMESTAMP, LogicalType::TIMESTAMP, LogicalType::UBIGINT,
+	                           LogicalType::UBIGINT, LogicalType::UBIGINT, LogicalType::UBIGINT, LogicalType::UBIGINT});
+}
+
+void WriteStatColumns(DataChunk &output, idx_t row_idx, idx_t col_offset, const StatRow &row) {
+	output.SetValue(col_offset + 0, row_idx, Value(row.path));
+	output.SetValue(col_offset + 1, row_idx, Value(row.kind));
+	output.SetValue(col_offset + 2, row_idx, Value::BOOLEAN(row.is_cached));
+	output.SetValue(col_offset + 3, row_idx, row.size_bytes);
+	output.SetValue(col_offset + 4, row_idx, row.file_count);
+	output.SetValue(col_offset + 5, row_idx, row.created_at);
+	output.SetValue(col_offset + 6, row_idx, row.modified_at);
+	output.SetValue(col_offset + 7, row_idx, row.oldest_file_modified_at);
+	output.SetValue(col_offset + 8, row_idx, row.latest_file_modified_at);
+	output.SetValue(col_offset + 9, row_idx, row.size_p50);
+	output.SetValue(col_offset + 10, row_idx, row.size_p75);
+	output.SetValue(col_offset + 11, row_idx, row.size_p90);
+	output.SetValue(col_offset + 12, row_idx, row.size_p99);
+	output.SetValue(col_offset + 13, row_idx, row.size_p100);
+}
+
+void AddStorageNamedParams(TableFunction &fn) {
+	fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
+	fn.named_parameters["endpoint"] = LogicalType::VARCHAR;
+	fn.named_parameters["region"] = LogicalType::VARCHAR;
+	fn.named_parameters["access_key_id"] = LogicalType::VARCHAR;
+	fn.named_parameters["secret_access_key"] = LogicalType::VARCHAR;
+}
+
+// ---------------------------------------------------------------------------
+// fs_stat(path, ...)
+// ---------------------------------------------------------------------------
+
 struct StatBindData : public TableFunctionData {
 	string path;
 	StorageConfigParams config;
@@ -137,25 +193,7 @@ unique_ptr<FunctionData> StatBind(ClientContext &context, TableFunctionBindInput
 	auto bind_data = make_uniq<StatBindData>();
 	bind_data->path = input.inputs[0].GetValue<string>();
 	bind_data->config = ExtractStorageConfig(input.named_parameters);
-
-	names = {"path",
-	         "kind",
-	         "is_cached",
-	         "size_bytes",
-	         "file_count",
-	         "created_at",
-	         "modified_at",
-	         "oldest_file_modified_at",
-	         "latest_file_modified_at",
-	         "size_p50",
-	         "size_p75",
-	         "size_p90",
-	         "size_p99",
-	         "size_p100"};
-	return_types = {LogicalType::VARCHAR,   LogicalType::VARCHAR,   LogicalType::BOOLEAN,   LogicalType::UBIGINT,
-	                LogicalType::UBIGINT,   LogicalType::TIMESTAMP, LogicalType::TIMESTAMP, LogicalType::TIMESTAMP,
-	                LogicalType::TIMESTAMP, LogicalType::UBIGINT,   LogicalType::UBIGINT,   LogicalType::UBIGINT,
-	                LogicalType::UBIGINT,   LogicalType::UBIGINT};
+	AppendStatSchema(names, return_types);
 	return std::move(bind_data);
 }
 
@@ -191,33 +229,112 @@ void StatExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 		}
 	}
 
-	output.SetValue(0, 0, Value(row.path));
-	output.SetValue(1, 0, Value(row.kind));
-	output.SetValue(2, 0, Value::BOOLEAN(row.is_cached));
-	output.SetValue(3, 0, row.size_bytes);
-	output.SetValue(4, 0, row.file_count);
-	output.SetValue(5, 0, row.created_at);
-	output.SetValue(6, 0, row.modified_at);
-	output.SetValue(7, 0, row.oldest_file_modified_at);
-	output.SetValue(8, 0, row.latest_file_modified_at);
-	output.SetValue(9, 0, row.size_p50);
-	output.SetValue(10, 0, row.size_p75);
-	output.SetValue(11, 0, row.size_p90);
-	output.SetValue(12, 0, row.size_p99);
-	output.SetValue(13, 0, row.size_p100);
+	WriteStatColumns(output, 0, 0, row);
 	output.SetCardinality(1);
+}
+
+// ---------------------------------------------------------------------------
+// fs_list(dir_path, ...)
+// ---------------------------------------------------------------------------
+
+struct ListBindData : public TableFunctionData {
+	string dir_path;
+	idx_t limit = DEFAULT_LIST_LIMIT;
+	StorageConfigParams config;
+};
+
+struct ListGlobalState : public GlobalTableFunctionState {
+	vector<StatRow> rows;
+	idx_t offset = 0;
+	bool initialized = false;
+};
+
+unique_ptr<FunctionData> ListBind(ClientContext &context, TableFunctionBindInput &input,
+                                  vector<LogicalType> &return_types, vector<string> &names) {
+	if (input.inputs[0].IsNull()) {
+		throw InvalidInputException("dir_path cannot be NULL");
+	}
+	auto bind_data = make_uniq<ListBindData>();
+	bind_data->dir_path = input.inputs[0].GetValue<string>();
+	bind_data->config = ExtractStorageConfig(input.named_parameters);
+
+	auto limit_it = input.named_parameters.find("limit");
+	if (limit_it != input.named_parameters.end() && !limit_it->second.IsNull()) {
+		auto val = limit_it->second.GetValue<int64_t>();
+		if (val < 0) {
+			throw InvalidInputException("limit must be non-negative");
+		}
+		bind_data->limit = static_cast<idx_t>(val);
+	}
+
+	names.push_back("name");
+	return_types.push_back(LogicalType::VARCHAR);
+	AppendStatSchema(names, return_types);
+	return std::move(bind_data);
+}
+
+unique_ptr<GlobalTableFunctionState> ListInit(ClientContext &context, TableFunctionInitInput &input) {
+	return make_uniq<ListGlobalState>();
+}
+
+void ListExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &gstate = data_p.global_state->Cast<ListGlobalState>();
+	const auto &bind_data = data_p.bind_data->Cast<ListBindData>();
+
+	if (!gstate.initialized) {
+		gstate.initialized = true;
+		auto ffi_cfg = bind_data.config.ToFFI();
+		ListResultGuard guard(fs_meta_list(bind_data.dir_path.c_str(), bind_data.limit, &ffi_cfg));
+		if (guard.res.error_message != nullptr) {
+			throw IOException("fs_list failed: %s", guard.res.error_message);
+		}
+
+		vector<string> dir_paths;
+		gstate.rows.reserve(guard.res.count);
+		for (size_t i = 0; i < guard.res.count; i++) {
+			StatRow row = RowFromFFIEntry(guard.res.entries[i], "");
+			if (row.kind == "directory") {
+				dir_paths.push_back(row.path);
+			}
+			gstate.rows.push_back(std::move(row));
+		}
+
+		if (!dir_paths.empty()) {
+			auto cached = LookupCachedDirStats(context, bind_data.config.catalog_name, dir_paths);
+			for (auto &row : gstate.rows) {
+				if (row.kind != "directory") {
+					continue;
+				}
+				auto it = cached.find(row.path);
+				if (it != cached.end()) {
+					ApplyCachedStats(row, it->second);
+				}
+			}
+		}
+	}
+
+	const idx_t remaining = gstate.rows.size() - gstate.offset;
+	const idx_t count = std::min<idx_t>(remaining, STANDARD_VECTOR_SIZE);
+	for (idx_t i = 0; i < count; i++) {
+		const auto &row = gstate.rows[gstate.offset + i];
+		output.SetValue(0, i, Value(row.name));
+		WriteStatColumns(output, i, 1, row);
+	}
+	gstate.offset += count;
+	output.SetCardinality(count);
 }
 
 } // namespace
 
 void RegisterStatFunctions(ExtensionLoader &loader) {
 	TableFunction stat_fn("fs_stat", {LogicalType::VARCHAR}, StatExecute, StatBind, StatInit);
-	stat_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
-	stat_fn.named_parameters["endpoint"] = LogicalType::VARCHAR;
-	stat_fn.named_parameters["region"] = LogicalType::VARCHAR;
-	stat_fn.named_parameters["access_key_id"] = LogicalType::VARCHAR;
-	stat_fn.named_parameters["secret_access_key"] = LogicalType::VARCHAR;
+	AddStorageNamedParams(stat_fn);
 	loader.RegisterFunction(stat_fn);
+
+	TableFunction list_fn("fs_list", {LogicalType::VARCHAR}, ListExecute, ListBind, ListInit);
+	list_fn.named_parameters["limit"] = LogicalType::BIGINT;
+	AddStorageNamedParams(list_fn);
+	loader.RegisterFunction(list_fn);
 }
 
 } // namespace duckdb
