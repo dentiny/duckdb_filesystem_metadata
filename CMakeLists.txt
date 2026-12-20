@@ -119,9 +119,11 @@ set(EXTENSION_SOURCES
     src/filesystem_metadata_extension.cpp
     src/metadata_cache.cpp
     src/metadata_schema.cpp
+    src/populate_functions.cpp
     src/schema_functions.cpp
     src/sql_utils.cpp
-    src/stat_functions.cpp)
+    src/stat_functions.cpp
+    src/storage_config.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
