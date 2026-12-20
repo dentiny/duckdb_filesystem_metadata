@@ -103,9 +103,7 @@ pub(crate) fn build_s3_operator(bucket: &str, cfg: &StorageConfig) -> Result<Ope
     if cfg.enable_virtual_host_style {
         b = b.enable_virtual_host_style();
     }
-    Operator::new(b)
-        .map(opendal::OperatorBuilder::finish)
-        .map_err(|e| format!("failed to init S3 operator for '{bucket}': {e}"))
+    Operator::new(b).map_err(|e| format!("failed to init S3 operator for '{bucket}': {e}"))
 }
 
 fn entry_from_fs_meta(name: Option<String>, path: String, meta: &fs::Metadata) -> EntryInfo {

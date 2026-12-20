@@ -346,7 +346,7 @@ fn invoke_scan_callback(
     let (rec_sketch_ptr, rec_sketch_len) = slice_parts(rec_sketch.as_deref());
 
     let mut subdir_names_c = None;
-    let mut listing_sketch = None;
+    let listing_sketch = listing.and_then(|l| l.files.size_sketch_bytes());
     let (has_listing, listing_ffi) = if let Some(l) = listing {
         let mut names: Vec<&str> = l
             .subdirs
@@ -356,7 +356,6 @@ fn invoke_scan_callback(
             .collect();
         names.sort_unstable();
         let names_c = subdir_names_c.insert(c_string(names.join("\n")));
-        listing_sketch = l.files.size_sketch_bytes();
         let (sketch_ptr, sketch_len) = slice_parts(listing_sketch.as_deref());
 
         let created = l.created_at.map(to_epoch_ns);
