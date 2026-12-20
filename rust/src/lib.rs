@@ -1,5 +1,6 @@
 mod scan;
 mod storage;
+mod ui;
 mod util;
 
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -202,6 +203,17 @@ pub struct FsMetaDirectListingResult {
 }
 
 pub type FsMetaScanRowCallback = Option<unsafe extern "C" fn(*const FsMetaScannedDir, *mut c_void) -> bool>;
+pub type FsMetaUiQueryCallback = Option<ui::QueryCallback>;
+pub type FsMetaUiFreeStringCallback = Option<ui::FreeStringCallback>;
+
+#[repr(C)]
+pub struct FsMetaUiStatus {
+    pub running: bool,
+    pub host: *mut c_char,
+    pub port: u16,
+    pub url: *mut c_char,
+    pub error_message: *mut c_char,
+}
 
 fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
@@ -665,6 +677,67 @@ pub unsafe extern "C" fn fs_meta_free_direct_listing(result: *mut FsMetaDirectLi
         unsafe {
             free_owned_bytes(&mut res.size_sketch, &mut res.size_sketch_len);
             free_c_string(&mut res.error_message);
+        }
+    }
+}
+
+fn to_ffi_ui_status(s: ui::ServerStatus) -> FsMetaUiStatus {
+    FsMetaUiStatus {
+        running: s.running,
+        host: if s.host.is_empty() { ptr::null_mut() } else { to_c_string(s.host) },
+        port: s.port,
+        url: if s.url.is_empty() { ptr::null_mut() } else { to_c_string(s.url) },
+        error_message: ptr::null_mut(),
+    }
+}
+
+fn ui_status_error(err: String) -> FsMetaUiStatus {
+    FsMetaUiStatus {
+        running: false,
+        host: ptr::null_mut(),
+        port: 0,
+        url: ptr::null_mut(),
+        error_message: to_c_string(err),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_ui_start(
+    host: *const c_char,
+    port: u16,
+    query_cb: FsMetaUiQueryCallback,
+    free_cb: FsMetaUiFreeStringCallback,
+    user_data: *mut c_void,
+) -> FsMetaUiStatus {
+    run_ffi(
+        || {
+            let bind_host = unsafe { opt_c_str(host) }.unwrap_or_else(|| "127.0.0.1".to_owned());
+            let qcb = query_cb.ok_or("query_cb cannot be null")?;
+            let fcb = free_cb.ok_or("free_cb cannot be null")?;
+            let status = ui::start(runtime()?, bind_host, port, qcb, fcb, user_data as usize)?;
+            Ok(to_ffi_ui_status(status))
+        },
+        ui_status_error,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_ui_stop() -> FsMetaUiStatus {
+    run_ffi(|| Ok(to_ffi_ui_status(ui::stop()?)), ui_status_error)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_ui_status() -> FsMetaUiStatus {
+    run_ffi(|| Ok(to_ffi_ui_status(ui::status()?)), ui_status_error)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_free_ui_status(status: *mut FsMetaUiStatus) {
+    if let Some(s) = unsafe { status.as_mut() } {
+        unsafe {
+            free_c_string(&mut s.host);
+            free_c_string(&mut s.url);
+            free_c_string(&mut s.error_message);
         }
     }
 }
