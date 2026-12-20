@@ -10,11 +10,11 @@ SELECT running FROM fs_ui_status();
 ----
 false
 
-# Start on an OS-assigned free port
-query III
-SELECT running, host, port > 0 FROM fs_ui_start(port := 0);
+# Start with default arguments (OS-assigned available free port)
+query IIII
+SELECT running, host, port > 0, url = 'http://' || host || ':' || port FROM fs_ui_start();
 ----
-true	127.0.0.1	true
+true	127.0.0.1	true	true
 
 query I
 SELECT running FROM fs_ui_status();
