@@ -1,10 +1,19 @@
 use std::env;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn to_epoch(t: SystemTime) -> (i64, i64) {
     match t.duration_since(UNIX_EPOCH) {
         Ok(d) => (d.as_secs() as i64, d.subsec_nanos() as i64),
         Err(e) => (-(e.duration().as_secs() as i64), 0),
+    }
+}
+
+pub fn from_epoch(sec: i64, nsec: i64) -> Option<SystemTime> {
+    let nanos = u32::try_from(nsec).unwrap_or(0);
+    if sec >= 0 {
+        UNIX_EPOCH.checked_add(Duration::new(sec as u64, nanos))
+    } else {
+        UNIX_EPOCH.checked_sub(Duration::new(sec.unsigned_abs(), 0))
     }
 }
 

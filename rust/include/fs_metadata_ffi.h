@@ -103,6 +103,31 @@ typedef struct FsMetaScanResult {
 	char *error_message;
 } FsMetaScanResult;
 
+typedef struct FsMetaMergeInput {
+	FsMetaDirStats stats;
+	const uint8_t *size_sketch;
+	size_t size_sketch_len;
+} FsMetaMergeInput;
+
+typedef struct FsMetaMergedStats {
+	FsMetaDirStats stats;
+	uint8_t *recursive_size_sketch;
+	size_t recursive_size_sketch_len;
+	char *error_message;
+} FsMetaMergedStats;
+
+typedef struct FsMetaDirectListingResult {
+	FsMetaDirStats direct_files;
+	uint8_t *size_sketch;
+	size_t size_sketch_len;
+	bool has_dir_created_at;
+	int64_t dir_created_at_sec;
+	bool has_dir_mtime;
+	int64_t dir_mtime_sec;
+	int64_t dir_mtime_nsec;
+	char *error_message;
+} FsMetaDirectListingResult;
+
 typedef bool (*FsMetaScanRowCallback)(const FsMetaScannedDir *dir, void *user_data);
 
 FsMetaStatResult fs_meta_stat(const char *path, const FsMetaStorageConfig *config);
@@ -114,6 +139,14 @@ void fs_meta_free_list_result(FsMetaListResult *result);
 FsMetaScanResult fs_meta_scan_dir(const char *root_path, size_t concurrency, const FsMetaStorageConfig *config,
                                   FsMetaScanRowCallback callback, void *user_data);
 void fs_meta_free_scan_result(FsMetaScanResult *result);
+
+FsMetaMergedStats fs_meta_merge_dir_stats(const FsMetaMergeInput *inputs, size_t count, bool has_dir_created_at,
+                                          int64_t dir_created_at_sec, bool has_dir_mtime, int64_t dir_mtime_sec,
+                                          int64_t dir_mtime_nsec);
+void fs_meta_free_merged_stats(FsMetaMergedStats *result);
+
+FsMetaDirectListingResult fs_meta_direct_listing(const char *dir_path, const FsMetaStorageConfig *config);
+void fs_meta_free_direct_listing(FsMetaDirectListingResult *result);
 
 #ifdef __cplusplus
 }

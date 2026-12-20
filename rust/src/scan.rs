@@ -3,8 +3,8 @@ use std::path::Path;
 #[cfg(unix)]
 use dir_metadata::{LocalBackend, scan_stream_with_listings};
 use dir_metadata::{
-    DEFAULT_MAX_CONCURRENT_LISTS, DirMetadata, Listing, ListingCache, ObjectStorageBackend,
-    scan_stream,
+    Backend, DEFAULT_MAX_CONCURRENT_LISTS, DirMetadata, Listing, ListingCache,
+    ObjectStorageBackend, scan_stream,
 };
 
 use crate::storage::{StorageConfig, Target, build_s3_operator, parse_target};
@@ -119,6 +119,29 @@ where
                 files_scanned: root_meta.file_count,
                 total_bytes: root_meta.total_size,
             })
+        }
+    }
+}
+
+pub async fn direct_listing(raw_path: &str, cfg: &StorageConfig) -> Result<Listing, String> {
+    match parse_target(raw_path)? {
+        #[cfg(unix)]
+        Target::Local(dir) => LocalBackend::new()
+            .list_dir(&dir)
+            .await
+            .map_err(|e| format!("failed to list direct entries of '{dir}': {e}")),
+        #[cfg(not(unix))]
+        Target::Local(dir) => Err(format!("local directory listing is only supported on Unix ('{dir}')")),
+        Target::Object {
+            scheme, bucket, key, ..
+        } => {
+            let op = build_s3_operator(&bucket, cfg)?;
+            let backend = ObjectStorageBackend::new(op);
+            let backend_dir = object_uri("s3", &bucket, &key);
+            backend
+                .list_dir(&backend_dir)
+                .await
+                .map_err(|e| format!("failed to list direct entries of '{}': {e}", object_uri(&scheme, &bucket, &key)))
         }
     }
 }
