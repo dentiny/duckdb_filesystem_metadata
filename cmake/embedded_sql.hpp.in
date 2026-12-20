@@ -1,0 +1,8 @@
+#pragma once
+
+namespace duckdb {
+namespace fs_metadata_sql {
+
+@EMBEDDED_SQL_ENTRIES@
+} // namespace fs_metadata_sql
+} // namespace duckdb
