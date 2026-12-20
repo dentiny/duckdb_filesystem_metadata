@@ -13,9 +13,9 @@ set(CMAKE_CXX_STANDARD
     CACHE STRING "C++ standard to enforce")
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Embed all sql/schema/*.sql files into a generated header at configure time
-file(GLOB EMBEDDED_SQL_FILES CONFIGURE_DEPENDS
-     "${CMAKE_CURRENT_SOURCE_DIR}/sql/schema/*.sql")
+# Embed all sql/**/*.sql files into a generated header at configure time
+file(GLOB_RECURSE EMBEDDED_SQL_FILES CONFIGURE_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/sql/*.sql")
 list(SORT EMBEDDED_SQL_FILES)
 set(EMBEDDED_SQL_ENTRIES "")
 foreach(SQL_FILE ${EMBEDDED_SQL_FILES})
@@ -23,13 +23,15 @@ foreach(SQL_FILE ${EMBEDDED_SQL_FILES})
     DIRECTORY
     APPEND
     PROPERTY CMAKE_CONFIGURE_DEPENDS "${SQL_FILE}")
-  get_filename_component(SQL_NAME "${SQL_FILE}" NAME_WE)
-  string(TOUPPER "${SQL_NAME}" SQL_CONST_NAME)
+  file(RELATIVE_PATH SQL_REL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/sql" "${SQL_FILE}")
+  string(REGEX REPLACE "\\.sql$" "" SQL_CONST_NAME "${SQL_REL_PATH}")
+  string(REPLACE "/" "_" SQL_CONST_NAME "${SQL_CONST_NAME}")
+  string(TOUPPER "${SQL_CONST_NAME}" SQL_CONST_NAME)
   file(READ "${SQL_FILE}" SQL_CONTENT)
   string(
     APPEND
     EMBEDDED_SQL_ENTRIES
-    "constexpr const char *SCHEMA_${SQL_CONST_NAME} = R\"FS_META_SQL(\n${SQL_CONTENT})FS_META_SQL\";\n\n"
+    "constexpr const char *${SQL_CONST_NAME} = R\"FS_META_SQL(\n${SQL_CONTENT})FS_META_SQL\";\n\n"
   )
 endforeach()
 
