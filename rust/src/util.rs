@@ -33,6 +33,18 @@ pub fn normalize_local(raw: &str) -> String {
     }
 }
 
+pub fn join_local(root: &str, rel: &str) -> String {
+    if rel.is_empty() {
+        root.to_owned()
+    } else if root == "/" {
+        format!("/{rel}")
+    } else if root == "." {
+        rel.to_owned()
+    } else {
+        format!("{root}/{rel}")
+    }
+}
+
 pub fn object_uri(scheme: &str, bucket: &str, key: &str) -> String {
     let k = key.trim_matches('/');
     if k.is_empty() {

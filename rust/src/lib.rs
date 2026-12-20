@@ -52,6 +52,7 @@ impl Default for FsMetaEntry {
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub struct FsMetaDirStats {
     pub size_bytes: u64,
     pub file_count: u64,
@@ -70,30 +71,6 @@ pub struct FsMetaDirStats {
     pub size_p90: u64,
     pub size_p99: u64,
     pub size_p100: u64,
-}
-
-impl Default for FsMetaDirStats {
-    fn default() -> Self {
-        Self {
-            size_bytes: 0,
-            file_count: 0,
-            mtime_sec: 0,
-            mtime_nsec: 0,
-            has_mtime: false,
-            created_at_sec: 0,
-            has_created_at: false,
-            oldest_file_mtime_sec: 0,
-            has_oldest_file_mtime: false,
-            latest_file_mtime_sec: 0,
-            has_latest_file_mtime: false,
-            has_percentiles: false,
-            size_p50: 0,
-            size_p75: 0,
-            size_p90: 0,
-            size_p99: 0,
-            size_p100: 0,
-        }
-    }
 }
 
 #[repr(C)]
@@ -259,6 +236,27 @@ unsafe fn parse_config(config: *const FsMetaStorageConfig) -> StorageConfig {
         access_key_id: unsafe { opt_c_str(cfg.access_key_id) },
         secret_access_key: unsafe { opt_c_str(cfg.secret_access_key) },
     }
+}
+
+fn into_raw_vec<T>(mut v: Vec<T>) -> (*mut T, usize) {
+    if v.is_empty() {
+        return (ptr::null_mut(), 0);
+    }
+    v.shrink_to_fit();
+    let len = v.len();
+    let ptr = v.as_mut_ptr();
+    std::mem::forget(v);
+    (ptr, len)
+}
+
+unsafe fn take_raw_vec<T>(ptr: &mut *mut T, len: &mut usize) -> Vec<T> {
+    if ptr.is_null() || *len == 0 {
+        return Vec::new();
+    }
+    let v = unsafe { Vec::from_raw_parts(*ptr, *len, *len) };
+    *ptr = ptr::null_mut();
+    *len = 0;
+    v
 }
 
 fn slice_parts(bytes: Option<&[u8]>) -> (*const u8, usize) {
@@ -449,18 +447,9 @@ pub unsafe extern "C" fn fs_meta_list(
             let raw_path = unsafe { opt_c_str(dir_path) }.ok_or("dir_path cannot be null or empty")?;
             let cfg = unsafe { parse_config(config) };
             let (items, truncated) = runtime()?.block_on(storage::list_dir(&raw_path, limit, &cfg))?;
-            let mut entries: Vec<FsMetaEntry> = items.into_iter().map(to_ffi_entry).collect();
-            let count = entries.len();
-            let ptr = if count == 0 {
-                ptr::null_mut()
-            } else {
-                entries.shrink_to_fit();
-                let p = entries.as_mut_ptr();
-                std::mem::forget(entries);
-                p
-            };
+            let (entries, count) = into_raw_vec(items.into_iter().map(to_ffi_entry).collect());
             Ok(FsMetaListResult {
-                entries: ptr,
+                entries,
                 count,
                 truncated,
                 error_message: ptr::null_mut(),
@@ -478,13 +467,8 @@ pub unsafe extern "C" fn fs_meta_list(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fs_meta_free_list_result(result: *mut FsMetaListResult) {
     if let Some(res) = unsafe { result.as_mut() } {
-        if !res.entries.is_null() && res.count > 0 {
-            let mut entries = unsafe { Vec::from_raw_parts(res.entries, res.count, res.count) };
-            for entry in &mut entries {
-                unsafe { free_entry(entry) };
-            }
-            res.entries = ptr::null_mut();
-            res.count = 0;
+        for mut entry in unsafe { take_raw_vec(&mut res.entries, &mut res.count) } {
+            unsafe { free_entry(&mut entry) };
         }
         unsafe { free_c_string(&mut res.error_message) };
     }
@@ -538,27 +522,6 @@ pub unsafe extern "C" fn fs_meta_free_scan_result(result: *mut FsMetaScanResult)
     }
 }
 
-fn into_owned_bytes(bytes: Option<Vec<u8>>) -> (*mut u8, usize) {
-    match bytes {
-        Some(mut v) if !v.is_empty() => {
-            v.shrink_to_fit();
-            let len = v.len();
-            let ptr = v.as_mut_ptr();
-            std::mem::forget(v);
-            (ptr, len)
-        }
-        _ => (ptr::null_mut(), 0),
-    }
-}
-
-unsafe fn free_owned_bytes(ptr: &mut *mut u8, len: &mut usize) {
-    if !ptr.is_null() && *len > 0 {
-        drop(unsafe { Vec::from_raw_parts(*ptr, *len, *len) });
-        *ptr = ptr::null_mut();
-        *len = 0;
-    }
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fs_meta_merge_dir_stats(
     inputs: *const FsMetaMergeInput,
@@ -605,7 +568,7 @@ pub unsafe extern "C" fn fs_meta_merge_dir_stats(
             if has_dir_mtime {
                 acc.modified_at = from_epoch(dir_mtime_sec, dir_mtime_nsec);
             }
-            let (sketch_ptr, sketch_len) = into_owned_bytes(acc.size_sketch_bytes());
+            let (sketch_ptr, sketch_len) = into_raw_vec(acc.size_sketch_bytes().unwrap_or_default());
             Ok(FsMetaMergedStats {
                 stats: to_ffi_dir_stats(&acc),
                 recursive_size_sketch: sketch_ptr,
@@ -626,7 +589,7 @@ pub unsafe extern "C" fn fs_meta_merge_dir_stats(
 pub unsafe extern "C" fn fs_meta_free_merged_stats(result: *mut FsMetaMergedStats) {
     if let Some(res) = unsafe { result.as_mut() } {
         unsafe {
-            free_owned_bytes(&mut res.recursive_size_sketch, &mut res.recursive_size_sketch_len);
+            drop(take_raw_vec(&mut res.recursive_size_sketch, &mut res.recursive_size_sketch_len));
             free_c_string(&mut res.error_message);
         }
     }
@@ -642,7 +605,7 @@ pub unsafe extern "C" fn fs_meta_direct_listing(
             let raw_path = unsafe { opt_c_str(dir_path) }.ok_or("dir_path cannot be null or empty")?;
             let cfg = unsafe { parse_config(config) };
             let listing = runtime()?.block_on(scan::direct_listing(&raw_path, &cfg))?;
-            let (sketch_ptr, sketch_len) = into_owned_bytes(listing.files.size_sketch_bytes());
+            let (sketch_ptr, sketch_len) = into_raw_vec(listing.files.size_sketch_bytes().unwrap_or_default());
             let dir_created = listing.created_at.map(|t| to_epoch(t).0);
             let dir_mtime = listing.modified_at.map(to_epoch);
             Ok(FsMetaDirectListingResult {
@@ -675,7 +638,7 @@ pub unsafe extern "C" fn fs_meta_direct_listing(
 pub unsafe extern "C" fn fs_meta_free_direct_listing(result: *mut FsMetaDirectListingResult) {
     if let Some(res) = unsafe { result.as_mut() } {
         unsafe {
-            free_owned_bytes(&mut res.size_sketch, &mut res.size_sketch_len);
+            drop(take_raw_vec(&mut res.size_sketch, &mut res.size_sketch_len));
             free_c_string(&mut res.error_message);
         }
     }

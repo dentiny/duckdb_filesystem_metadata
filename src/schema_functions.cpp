@@ -1,35 +1,23 @@
 #include "schema_functions.hpp"
 
-#include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "metadata_schema.hpp"
+#include "storage_config.hpp"
 
 namespace duckdb {
 
 namespace {
 
-string ExtractOptionalCatalogParam(const named_argument_map_t &named_parameters) {
-	auto it = named_parameters.find("catalog_name");
-	if (it == named_parameters.end() || it->second.IsNull()) {
-		return "";
-	}
-	return it->second.GetValue<string>();
-}
-
 struct CatalogBindData : public TableFunctionData {
 	string catalog_name;
-};
-
-struct SingleRowGlobalState : public GlobalTableFunctionState {
-	bool done = false;
 };
 
 unique_ptr<FunctionData> InitBind(ClientContext &context, TableFunctionBindInput &input,
                                   vector<LogicalType> &return_types, vector<string> &names) {
 	auto bind_data = make_uniq<CatalogBindData>();
-	bind_data->catalog_name = ExtractOptionalCatalogParam(input.named_parameters);
+	bind_data->catalog_name = ExtractOptionalStringParam(input.named_parameters, "catalog_name");
 
 	names = {"catalog_name",     "schema_name",    "table_name",        "previous_version",
 	         "current_version",  "target_version", "migrations_applied"};
@@ -38,18 +26,10 @@ unique_ptr<FunctionData> InitBind(ClientContext &context, TableFunctionBindInput
 	return std::move(bind_data);
 }
 
-unique_ptr<GlobalTableFunctionState> SingleRowInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<SingleRowGlobalState>();
-}
-
 void InitExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<SingleRowGlobalState>();
-	if (gstate.done) {
-		output.SetCardinality(0);
+	if (!ConsumeSingleRow(data_p, output)) {
 		return;
 	}
-	gstate.done = true;
-
 	const auto &bind_data = data_p.bind_data->Cast<CatalogBindData>();
 	auto status = MetadataSchemaManager::EnsureMigrated(context, bind_data.catalog_name);
 
@@ -66,7 +46,7 @@ void InitExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 unique_ptr<FunctionData> VersionBind(ClientContext &context, TableFunctionBindInput &input,
                                      vector<LogicalType> &return_types, vector<string> &names) {
 	auto bind_data = make_uniq<CatalogBindData>();
-	bind_data->catalog_name = ExtractOptionalCatalogParam(input.named_parameters);
+	bind_data->catalog_name = ExtractOptionalStringParam(input.named_parameters, "catalog_name");
 
 	names = {"catalog_name", "schema_name", "table_name", "current_version", "target_version", "up_to_date"};
 	return_types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
@@ -75,13 +55,9 @@ unique_ptr<FunctionData> VersionBind(ClientContext &context, TableFunctionBindIn
 }
 
 void VersionExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<SingleRowGlobalState>();
-	if (gstate.done) {
-		output.SetCardinality(0);
+	if (!ConsumeSingleRow(data_p, output)) {
 		return;
 	}
-	gstate.done = true;
-
 	const auto &bind_data = data_p.bind_data->Cast<CatalogBindData>();
 	const string resolved_catalog = MetadataSchemaManager::ResolveCatalogName(context, bind_data.catalog_name);
 	const int64_t current_version = MetadataSchemaManager::GetCurrentVersion(context, resolved_catalog);
@@ -99,11 +75,11 @@ void VersionExecute(ClientContext &context, TableFunctionInput &data_p, DataChun
 } // namespace
 
 void RegisterSchemaFunctions(ExtensionLoader &loader) {
-	TableFunction init_fn("fs_metadata_init", {}, InitExecute, InitBind, SingleRowInit);
+	TableFunction init_fn("fs_metadata_init", {}, InitExecute, InitBind, InitSingleRowState);
 	init_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
 	loader.RegisterFunction(init_fn);
 
-	TableFunction version_fn("fs_metadata_schema_version", {}, VersionExecute, VersionBind, SingleRowInit);
+	TableFunction version_fn("fs_metadata_schema_version", {}, VersionExecute, VersionBind, InitSingleRowState);
 	version_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
 	loader.RegisterFunction(version_fn);
 }

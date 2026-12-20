@@ -4,7 +4,12 @@
 #include "duckdb/function/table_function.hpp"
 #include "fs_metadata_ffi.h"
 
+#include <cstdint>
+#include <limits>
+
 namespace duckdb {
+
+class DataChunk;
 
 struct StorageConfigParams {
 	string catalog_name;
@@ -16,7 +21,15 @@ struct StorageConfigParams {
 	FsMetaStorageConfig ToFFI() const;
 };
 
+string ExtractOptionalStringParam(const named_argument_map_t &named_parameters, const char *name,
+                                  const string &default_val = "");
+int64_t ExtractOptionalIntParam(const named_argument_map_t &named_parameters, const char *name, int64_t default_val,
+                                int64_t min_val = 0, int64_t max_val = std::numeric_limits<int64_t>::max());
+
 StorageConfigParams ExtractStorageConfig(const named_argument_map_t &named_parameters);
 void AddStorageNamedParams(TableFunction &fn);
+
+unique_ptr<GlobalTableFunctionState> InitSingleRowState(ClientContext &context, TableFunctionInitInput &input);
+bool ConsumeSingleRow(TableFunctionInput &data_p, DataChunk &output);
 
 } // namespace duckdb

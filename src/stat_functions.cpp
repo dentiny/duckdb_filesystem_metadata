@@ -5,6 +5,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "ffi_guard.hpp"
 #include "fs_metadata_ffi.h"
 #include "metadata_cache.hpp"
 #include "storage_config.hpp"
@@ -15,33 +16,11 @@ namespace duckdb {
 
 namespace {
 
-constexpr idx_t DEFAULT_LIST_LIMIT = 10000;
+constexpr int64_t DEFAULT_LIST_LIMIT = 10000;
 
 Value TimestampFromEpoch(int64_t sec, int64_t nsec) {
 	return Value::TIMESTAMP(Timestamp::FromEpochMicroSeconds(sec * 1000000 + nsec / 1000));
 }
-
-struct StatResultGuard {
-	FsMetaStatResult res;
-	explicit StatResultGuard(FsMetaStatResult r) : res(r) {
-	}
-	~StatResultGuard() {
-		fs_meta_free_stat_result(&res);
-	}
-	StatResultGuard(const StatResultGuard &) = delete;
-	StatResultGuard &operator=(const StatResultGuard &) = delete;
-};
-
-struct ListResultGuard {
-	FsMetaListResult res;
-	explicit ListResultGuard(FsMetaListResult r) : res(r) {
-	}
-	~ListResultGuard() {
-		fs_meta_free_list_result(&res);
-	}
-	ListResultGuard(const ListResultGuard &) = delete;
-	ListResultGuard &operator=(const ListResultGuard &) = delete;
-};
 
 struct StatRow {
 	string name;
@@ -139,10 +118,6 @@ struct StatBindData : public TableFunctionData {
 	StorageConfigParams config;
 };
 
-struct StatGlobalState : public GlobalTableFunctionState {
-	bool done = false;
-};
-
 unique_ptr<FunctionData> StatBind(ClientContext &context, TableFunctionBindInput &input,
                                   vector<LogicalType> &return_types, vector<string> &names) {
 	if (input.inputs[0].IsNull()) {
@@ -155,21 +130,13 @@ unique_ptr<FunctionData> StatBind(ClientContext &context, TableFunctionBindInput
 	return std::move(bind_data);
 }
 
-unique_ptr<GlobalTableFunctionState> StatInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<StatGlobalState>();
-}
-
 void StatExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<StatGlobalState>();
-	if (gstate.done) {
-		output.SetCardinality(0);
+	if (!ConsumeSingleRow(data_p, output)) {
 		return;
 	}
-	gstate.done = true;
-
 	const auto &bind_data = data_p.bind_data->Cast<StatBindData>();
 	auto ffi_cfg = bind_data.config.ToFFI();
-	StatResultGuard guard(fs_meta_stat(bind_data.path.c_str(), &ffi_cfg));
+	FfiGuard guard(fs_meta_stat(bind_data.path.c_str(), &ffi_cfg), fs_meta_free_stat_result);
 
 	if (guard.res.error_message != nullptr) {
 		throw IOException("fs_stat failed: %s", guard.res.error_message);
@@ -197,7 +164,7 @@ void StatExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 
 struct ListBindData : public TableFunctionData {
 	string dir_path;
-	idx_t limit = DEFAULT_LIST_LIMIT;
+	idx_t limit = static_cast<idx_t>(DEFAULT_LIST_LIMIT);
 	StorageConfigParams config;
 };
 
@@ -215,15 +182,7 @@ unique_ptr<FunctionData> ListBind(ClientContext &context, TableFunctionBindInput
 	auto bind_data = make_uniq<ListBindData>();
 	bind_data->dir_path = input.inputs[0].GetValue<string>();
 	bind_data->config = ExtractStorageConfig(input.named_parameters);
-
-	auto limit_it = input.named_parameters.find("limit");
-	if (limit_it != input.named_parameters.end() && !limit_it->second.IsNull()) {
-		auto val = limit_it->second.GetValue<int64_t>();
-		if (val < 0) {
-			throw InvalidInputException("limit must be non-negative");
-		}
-		bind_data->limit = static_cast<idx_t>(val);
-	}
+	bind_data->limit = static_cast<idx_t>(ExtractOptionalIntParam(input.named_parameters, "limit", DEFAULT_LIST_LIMIT));
 
 	names.push_back("name");
 	return_types.push_back(LogicalType::VARCHAR);
@@ -242,7 +201,7 @@ void ListExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 	if (!gstate.initialized) {
 		gstate.initialized = true;
 		auto ffi_cfg = bind_data.config.ToFFI();
-		ListResultGuard guard(fs_meta_list(bind_data.dir_path.c_str(), bind_data.limit, &ffi_cfg));
+		FfiGuard guard(fs_meta_list(bind_data.dir_path.c_str(), bind_data.limit, &ffi_cfg), fs_meta_free_list_result);
 		if (guard.res.error_message != nullptr) {
 			throw IOException("fs_list failed: %s", guard.res.error_message);
 		}
@@ -285,7 +244,7 @@ void ListExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 } // namespace
 
 void RegisterStatFunctions(ExtensionLoader &loader) {
-	TableFunction stat_fn("fs_stat", {LogicalType::VARCHAR}, StatExecute, StatBind, StatInit);
+	TableFunction stat_fn("fs_stat", {LogicalType::VARCHAR}, StatExecute, StatBind, InitSingleRowState);
 	AddStorageNamedParams(stat_fn);
 	loader.RegisterFunction(stat_fn);
 

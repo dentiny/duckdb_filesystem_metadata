@@ -8,7 +8,7 @@ use dir_metadata::{
 };
 
 use crate::storage::{StorageConfig, Target, build_s3_operator, parse_target};
-use crate::util::object_uri;
+use crate::util::{join_local, object_uri};
 
 pub struct ScanSummary {
     pub normalized_root: String,
@@ -22,18 +22,6 @@ struct NoListings;
 impl ListingCache for NoListings {
     fn get(&self, _key: &str) -> Option<Listing> {
         None
-    }
-}
-
-fn join_local(root: &str, rel: &str) -> String {
-    if rel.is_empty() {
-        root.to_owned()
-    } else if root == "/" {
-        format!("/{rel}")
-    } else if root == "." {
-        rel.to_owned()
-    } else {
-        format!("{root}/{rel}")
     }
 }
 

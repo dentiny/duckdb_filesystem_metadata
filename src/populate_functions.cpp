@@ -10,7 +10,9 @@
 #include "duckdb/main/prepared_statement.hpp"
 #include "duckdb/main/query_result.hpp"
 #include "embedded_sql.hpp"
+#include "ffi_guard.hpp"
 #include "fs_metadata_ffi.h"
+#include "metadata_cache.hpp"
 #include "metadata_schema.hpp"
 #include "sql_utils.hpp"
 #include "storage_config.hpp"
@@ -21,6 +23,8 @@ namespace duckdb {
 
 namespace {
 
+constexpr int64_t NS_PER_SEC = 1000000000LL;
+
 Value OptBigInt(bool present, int64_t val) {
 	return present ? Value::BIGINT(val) : Value(LogicalType::BIGINT);
 }
@@ -30,69 +34,28 @@ Value OptUBigInt(bool present, uint64_t val) {
 }
 
 Value OptBlob(const uint8_t *data, size_t len) {
-	if (!data || len == 0) {
-		return Value(LogicalType::BLOB);
-	}
-	return Value::BLOB(data, static_cast<idx_t>(len));
+	return (data && len > 0) ? Value::BLOB(data, static_cast<idx_t>(len)) : Value(LogicalType::BLOB);
 }
 
-struct StatResultGuard {
-	FsMetaStatResult res;
-	explicit StatResultGuard(FsMetaStatResult r) : res(r) {
+void ReadOptNsToSec(const Value &val, bool &has_val, int64_t &sec) {
+	if (!val.IsNull()) {
+		has_val = true;
+		sec = val.GetValue<int64_t>() / NS_PER_SEC;
 	}
-	~StatResultGuard() {
-		fs_meta_free_stat_result(&res);
-	}
-	StatResultGuard(const StatResultGuard &) = delete;
-	StatResultGuard &operator=(const StatResultGuard &) = delete;
-};
+}
 
-struct ScanResultGuard {
-	FsMetaScanResult res;
-	explicit ScanResultGuard(FsMetaScanResult r) : res(r) {
+void ReadOptNsToSecNsec(const Value &val, bool &has_val, int64_t &sec, int64_t &nsec) {
+	if (!val.IsNull()) {
+		has_val = true;
+		const int64_t ns = val.GetValue<int64_t>();
+		sec = ns / NS_PER_SEC;
+		nsec = ns % NS_PER_SEC;
 	}
-	~ScanResultGuard() {
-		fs_meta_free_scan_result(&res);
-	}
-	ScanResultGuard(const ScanResultGuard &) = delete;
-	ScanResultGuard &operator=(const ScanResultGuard &) = delete;
-};
+}
 
-struct MergedStatsGuard {
-	FsMetaMergedStats res;
-	explicit MergedStatsGuard(FsMetaMergedStats r) : res(r) {
-	}
-	~MergedStatsGuard() {
-		fs_meta_free_merged_stats(&res);
-	}
-	MergedStatsGuard(const MergedStatsGuard &) = delete;
-	MergedStatsGuard &operator=(const MergedStatsGuard &) = delete;
-};
-
-struct DirectListingGuard {
-	FsMetaDirectListingResult res;
-	explicit DirectListingGuard(FsMetaDirectListingResult r) : res(r) {
-	}
-	~DirectListingGuard() {
-		fs_meta_free_direct_listing(&res);
-	}
-	DirectListingGuard(const DirectListingGuard &) = delete;
-	DirectListingGuard &operator=(const DirectListingGuard &) = delete;
-};
-
-struct StagingCallbackContext {
-	PreparedStatement *stmt = nullptr;
-	string error;
-};
-
-bool StageRowCallback(const FsMetaScannedDir *dir, void *user_data) {
-	auto *ctx = static_cast<StagingCallbackContext *>(user_data);
-	const auto &s = dir->stats;
-	const auto &l = dir->listing;
-
-	vector<Value> params;
-	params.reserve(25);
-	params.emplace_back(dir->path ? string(dir->path) : "");
+void AppendDirStatsParams(vector<Value> &params, const string &path, const FsMetaDirStats &s, const uint8_t *sketch,
+                          size_t sketch_len) {
+	params.emplace_back(path);
 	params.emplace_back(Value::UBIGINT(s.size_bytes));
 	params.emplace_back(Value::UBIGINT(s.file_count));
 	params.emplace_back(OptBigInt(s.has_mtime, s.mtime_sec));
@@ -105,7 +68,33 @@ bool StageRowCallback(const FsMetaScannedDir *dir, void *user_data) {
 	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p90));
 	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p99));
 	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p100));
-	params.emplace_back(OptBlob(dir->recursive_size_sketch, dir->recursive_size_sketch_len));
+	params.emplace_back(OptBlob(sketch, sketch_len));
+}
+
+struct StagingCleanupGuard {
+	Connection &conn;
+	explicit StagingCleanupGuard(Connection &c) : conn(c) {
+	}
+	~StagingCleanupGuard() {
+		conn.Query("DROP TABLE IF EXISTS temp.main._fs_meta_staging");
+	}
+	StagingCleanupGuard(const StagingCleanupGuard &) = delete;
+	StagingCleanupGuard &operator=(const StagingCleanupGuard &) = delete;
+};
+
+struct StagingCallbackContext {
+	PreparedStatement *stmt = nullptr;
+	string error;
+};
+
+bool StageRowCallback(const FsMetaScannedDir *dir, void *user_data) {
+	auto *ctx = static_cast<StagingCallbackContext *>(user_data);
+	const auto &l = dir->listing;
+
+	vector<Value> params;
+	params.reserve(25);
+	AppendDirStatsParams(params, dir->path ? string(dir->path) : "", dir->stats, dir->recursive_size_sketch,
+	                     dir->recursive_size_sketch_len);
 	params.emplace_back(Value::BOOLEAN(dir->has_listing));
 	if (dir->has_listing) {
 		params.emplace_back(l.subdir_names ? string(l.subdir_names) : "");
@@ -119,16 +108,11 @@ bool StageRowCallback(const FsMetaScannedDir *dir, void *user_data) {
 		params.emplace_back(OptBigInt(l.has_latest_file_modified_at_ns, l.latest_file_modified_at_ns));
 		params.emplace_back(OptBlob(l.size_sketch, l.size_sketch_len));
 	} else {
-		params.emplace_back(Value(LogicalType::VARCHAR));
-		params.emplace_back(Value(LogicalType::BIGINT));
-		params.emplace_back(Value(LogicalType::BIGINT));
-		params.emplace_back(Value(LogicalType::UBIGINT));
-		params.emplace_back(Value(LogicalType::UBIGINT));
-		params.emplace_back(Value(LogicalType::BIGINT));
-		params.emplace_back(Value(LogicalType::BIGINT));
-		params.emplace_back(Value(LogicalType::BIGINT));
-		params.emplace_back(Value(LogicalType::BIGINT));
-		params.emplace_back(Value(LogicalType::BLOB));
+		for (LogicalTypeId type : {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::UBIGINT,
+		                           LogicalType::UBIGINT, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT,
+		                           LogicalType::BIGINT, LogicalType::BLOB}) {
+			params.emplace_back(Value(LogicalType(type)));
+		}
 	}
 
 	auto res = ctx->stmt->Execute(params);
@@ -203,8 +187,8 @@ vector<string> ComputeAncestors(const string &root, const string &target) {
 	return ancestors;
 }
 
-void StageDirectoryScan(Connection &conn, const string &scan_path, size_t concurrency,
-                        const FsMetaStorageConfig &ffi_cfg, FsMetaScanResult &out_summary) {
+FsMetaScanResult StageDirectoryScan(Connection &conn, const string &scan_path, size_t concurrency,
+                                    const FsMetaStorageConfig &ffi_cfg) {
 	ExecuteSQLOrThrow(conn, fs_metadata_sql::CREATE_STAGING, "Failed to create temporary staging table");
 	auto insert_stmt = conn.Prepare(fs_metadata_sql::INSERT_STAGING);
 	if (insert_stmt->HasError()) {
@@ -213,15 +197,15 @@ void StageDirectoryScan(Connection &conn, const string &scan_path, size_t concur
 
 	StagingCallbackContext cb_ctx {insert_stmt.get(), ""};
 	ExecuteSQLOrThrow(conn, "BEGIN TRANSACTION", "Failed to start staging transaction");
-	out_summary = fs_meta_scan_dir(scan_path.c_str(), concurrency, &ffi_cfg, StageRowCallback, &cb_ctx);
-	if (out_summary.error_message != nullptr || !cb_ctx.error.empty()) {
+	FsMetaScanResult summary = fs_meta_scan_dir(scan_path.c_str(), concurrency, &ffi_cfg, StageRowCallback, &cb_ctx);
+	if (summary.error_message != nullptr || !cb_ctx.error.empty()) {
 		conn.Query("ROLLBACK");
-		conn.Query("DROP TABLE IF EXISTS temp.main._fs_meta_staging");
-		const string err = !cb_ctx.error.empty() ? cb_ctx.error : string(out_summary.error_message);
-		fs_meta_free_scan_result(&out_summary);
+		const string err = !cb_ctx.error.empty() ? cb_ctx.error : string(summary.error_message);
+		fs_meta_free_scan_result(&summary);
 		throw IOException("fs_populate_cache failed: %s", err);
 	}
 	ExecuteSQLOrThrow(conn, "COMMIT", "Failed to commit staged scan rows");
+	return summary;
 }
 
 void PublishStagedScope(Connection &conn, const string &qualified_table, const string &scope_root, int64_t scan_id,
@@ -258,44 +242,17 @@ void RecomputeAncestor(Connection &conn, const string &qualified_table, const st
 	    "Failed to fetch parent directory listing");
 	if (auto chunk = listing_res->Fetch(); chunk && chunk->size() > 0 && chunk->GetValue(0, 0).GetValue<bool>()) {
 		loaded_cached_listing = true;
-		auto c_ns = chunk->GetValue(1, 0);
-		if (!c_ns.IsNull()) {
-			has_dir_created_at = true;
-			dir_created_at_sec = c_ns.GetValue<int64_t>() / 1000000000LL;
-		}
-		auto m_ns = chunk->GetValue(2, 0);
-		if (!m_ns.IsNull()) {
-			has_dir_mtime = true;
-			const int64_t ns = m_ns.GetValue<int64_t>();
-			dir_mtime_sec = ns / 1000000000LL;
-			dir_mtime_nsec = ns % 1000000000LL;
-		}
+		ReadOptNsToSec(chunk->GetValue(1, 0), has_dir_created_at, dir_created_at_sec);
+		ReadOptNsToSecNsec(chunk->GetValue(2, 0), has_dir_mtime, dir_mtime_sec, dir_mtime_nsec);
 
 		OwnedMergeInput direct;
 		direct.stats.size_bytes = chunk->GetValue(3, 0).GetValue<uint64_t>();
 		direct.stats.file_count = chunk->GetValue(4, 0).GetValue<uint64_t>();
-		auto fc_ns = chunk->GetValue(5, 0);
-		if (!fc_ns.IsNull()) {
-			direct.stats.has_created_at = true;
-			direct.stats.created_at_sec = fc_ns.GetValue<int64_t>() / 1000000000LL;
-		}
-		auto fm_ns = chunk->GetValue(6, 0);
-		if (!fm_ns.IsNull()) {
-			direct.stats.has_mtime = true;
-			const int64_t ns = fm_ns.GetValue<int64_t>();
-			direct.stats.mtime_sec = ns / 1000000000LL;
-			direct.stats.mtime_nsec = ns % 1000000000LL;
-		}
-		auto old_ns = chunk->GetValue(7, 0);
-		if (!old_ns.IsNull()) {
-			direct.stats.has_oldest_file_mtime = true;
-			direct.stats.oldest_file_mtime_sec = old_ns.GetValue<int64_t>() / 1000000000LL;
-		}
-		auto lat_ns = chunk->GetValue(8, 0);
-		if (!lat_ns.IsNull()) {
-			direct.stats.has_latest_file_mtime = true;
-			direct.stats.latest_file_mtime_sec = lat_ns.GetValue<int64_t>() / 1000000000LL;
-		}
+		ReadOptNsToSec(chunk->GetValue(5, 0), direct.stats.has_created_at, direct.stats.created_at_sec);
+		ReadOptNsToSecNsec(chunk->GetValue(6, 0), direct.stats.has_mtime, direct.stats.mtime_sec,
+		                   direct.stats.mtime_nsec);
+		ReadOptNsToSec(chunk->GetValue(7, 0), direct.stats.has_oldest_file_mtime, direct.stats.oldest_file_mtime_sec);
+		ReadOptNsToSec(chunk->GetValue(8, 0), direct.stats.has_latest_file_mtime, direct.stats.latest_file_mtime_sec);
 		auto sketch_val = chunk->GetValue(9, 0);
 		if (!sketch_val.IsNull()) {
 			direct.sketch = StringValue::Get(sketch_val);
@@ -306,7 +263,7 @@ void RecomputeAncestor(Connection &conn, const string &qualified_table, const st
 	}
 
 	if (!loaded_cached_listing) {
-		DirectListingGuard listing_guard(fs_meta_direct_listing(ancestor_path.c_str(), &ffi_cfg));
+		FfiGuard listing_guard(fs_meta_direct_listing(ancestor_path.c_str(), &ffi_cfg), fs_meta_free_direct_listing);
 		if (listing_guard.res.error_message != nullptr) {
 			throw IOException("Failed to list parent '%s': %s", ancestor_path, listing_guard.res.error_message);
 		}
@@ -336,30 +293,7 @@ void RecomputeAncestor(Connection &conn, const string &qualified_table, const st
 	while (auto chunk = children_res->Fetch()) {
 		for (idx_t r = 0; r < chunk->size(); r++) {
 			OwnedMergeInput child;
-			child.stats.size_bytes = chunk->GetValue(0, r).GetValue<uint64_t>();
-			child.stats.file_count = chunk->GetValue(1, r).GetValue<uint64_t>();
-			auto m_sec = chunk->GetValue(2, r);
-			auto m_nsec = chunk->GetValue(3, r);
-			if (!m_sec.IsNull()) {
-				child.stats.has_mtime = true;
-				child.stats.mtime_sec = m_sec.GetValue<int64_t>();
-				child.stats.mtime_nsec = m_nsec.IsNull() ? 0 : m_nsec.GetValue<int64_t>();
-			}
-			auto c_sec = chunk->GetValue(4, r);
-			if (!c_sec.IsNull()) {
-				child.stats.has_created_at = true;
-				child.stats.created_at_sec = c_sec.GetValue<int64_t>();
-			}
-			auto old_sec = chunk->GetValue(5, r);
-			if (!old_sec.IsNull()) {
-				child.stats.has_oldest_file_mtime = true;
-				child.stats.oldest_file_mtime_sec = old_sec.GetValue<int64_t>();
-			}
-			auto lat_sec = chunk->GetValue(6, r);
-			if (!lat_sec.IsNull()) {
-				child.stats.has_latest_file_mtime = true;
-				child.stats.latest_file_mtime_sec = lat_sec.GetValue<int64_t>();
-			}
+			child.stats = ExtractDirStatsFromChunk(*chunk, r, 0, false);
 			auto sketch_val = chunk->GetValue(7, r);
 			if (!sketch_val.IsNull()) {
 				child.sketch = StringValue::Get(sketch_val);
@@ -379,32 +313,20 @@ void RecomputeAncestor(Connection &conn, const string &qualified_table, const st
 		ffi_inputs.push_back(mi);
 	}
 
-	MergedStatsGuard merged(fs_meta_merge_dir_stats(ffi_inputs.empty() ? nullptr : ffi_inputs.data(), ffi_inputs.size(),
-	                                                has_dir_created_at, dir_created_at_sec, has_dir_mtime,
-	                                                dir_mtime_sec, dir_mtime_nsec));
+	FfiGuard merged(fs_meta_merge_dir_stats(ffi_inputs.empty() ? nullptr : ffi_inputs.data(), ffi_inputs.size(),
+	                                        has_dir_created_at, dir_created_at_sec, has_dir_mtime, dir_mtime_sec,
+	                                        dir_mtime_nsec),
+	                fs_meta_free_merged_stats);
 	if (merged.res.error_message != nullptr) {
 		throw IOException("Failed to merge parent stats for '%s': %s", ancestor_path, merged.res.error_message);
 	}
 
-	const auto &s = merged.res.stats;
-	out_final_stats = s;
+	out_final_stats = merged.res.stats;
 
 	vector<Value> params;
 	params.reserve(15);
-	params.emplace_back(ancestor_path);
-	params.emplace_back(Value::UBIGINT(s.size_bytes));
-	params.emplace_back(Value::UBIGINT(s.file_count));
-	params.emplace_back(OptBigInt(s.has_mtime, s.mtime_sec));
-	params.emplace_back(OptBigInt(s.has_mtime, s.mtime_nsec));
-	params.emplace_back(OptBigInt(s.has_created_at, s.created_at_sec));
-	params.emplace_back(OptBigInt(s.has_oldest_file_mtime, s.oldest_file_mtime_sec));
-	params.emplace_back(OptBigInt(s.has_latest_file_mtime, s.latest_file_mtime_sec));
-	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p50));
-	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p75));
-	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p90));
-	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p99));
-	params.emplace_back(OptUBigInt(s.has_percentiles, s.size_p100));
-	params.emplace_back(OptBlob(merged.res.recursive_size_sketch, merged.res.recursive_size_sketch_len));
+	AppendDirStatsParams(params, ancestor_path, merged.res.stats, merged.res.recursive_size_sketch,
+	                     merged.res.recursive_size_sketch_len);
 	params.emplace_back(Value::BIGINT(scan_id));
 
 	auto res = upsert_stmt.Execute(params);
@@ -420,10 +342,6 @@ struct PopulateBindData : public TableFunctionData {
 	StorageConfigParams config;
 };
 
-struct PopulateGlobalState : public GlobalTableFunctionState {
-	bool done = false;
-};
-
 unique_ptr<FunctionData> PopulateBind(ClientContext &context, TableFunctionBindInput &input,
                                       vector<LogicalType> &return_types, vector<string> &names) {
 	if (input.inputs[0].IsNull()) {
@@ -432,20 +350,8 @@ unique_ptr<FunctionData> PopulateBind(ClientContext &context, TableFunctionBindI
 	auto bind_data = make_uniq<PopulateBindData>();
 	bind_data->root_path = input.inputs[0].GetValue<string>();
 	bind_data->config = ExtractStorageConfig(input.named_parameters);
-
-	auto target_it = input.named_parameters.find("target_dir");
-	if (target_it != input.named_parameters.end() && !target_it->second.IsNull()) {
-		bind_data->target_dir = target_it->second.GetValue<string>();
-	}
-
-	auto conc_it = input.named_parameters.find("concurrency");
-	if (conc_it != input.named_parameters.end() && !conc_it->second.IsNull()) {
-		auto val = conc_it->second.GetValue<int64_t>();
-		if (val < 0) {
-			throw InvalidInputException("concurrency must be non-negative");
-		}
-		bind_data->concurrency = static_cast<size_t>(val);
-	}
+	bind_data->target_dir = ExtractOptionalStringParam(input.named_parameters, "target_dir");
+	bind_data->concurrency = static_cast<size_t>(ExtractOptionalIntParam(input.named_parameters, "concurrency", 0));
 
 	names = {"root_path", "scan_id", "mode", "dirs_scanned", "files_scanned", "total_bytes", "duration_ms"};
 	return_types = {LogicalType::VARCHAR, LogicalType::BIGINT,  LogicalType::VARCHAR, LogicalType::UBIGINT,
@@ -453,17 +359,10 @@ unique_ptr<FunctionData> PopulateBind(ClientContext &context, TableFunctionBindI
 	return std::move(bind_data);
 }
 
-unique_ptr<GlobalTableFunctionState> PopulateInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<PopulateGlobalState>();
-}
-
 void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<PopulateGlobalState>();
-	if (gstate.done) {
-		output.SetCardinality(0);
+	if (!ConsumeSingleRow(data_p, output)) {
 		return;
 	}
-	gstate.done = true;
 
 	const auto &bind_data = data_p.bind_data->Cast<PopulateBindData>();
 	const auto started = std::chrono::steady_clock::now();
@@ -475,6 +374,7 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 	const string qualified_table = QualifiedMetadataTable(schema_status.catalog_name);
 	auto ffi_cfg = bind_data.config.ToFFI();
 	Connection conn(*context.db);
+	StagingCleanupGuard staging_cleanup(conn);
 
 	string result_root = bind_data.root_path;
 	string mode = "full";
@@ -488,13 +388,13 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 	bool target_exists = true;
 
 	if (!IsBlank(bind_data.target_dir)) {
-		StatResultGuard root_stat(fs_meta_stat(bind_data.root_path.c_str(), &ffi_cfg));
+		FfiGuard root_stat(fs_meta_stat(bind_data.root_path.c_str(), &ffi_cfg), fs_meta_free_stat_result);
 		if (root_stat.res.error_message != nullptr) {
 			throw IOException("fs_populate_cache failed to stat root_path: %s", root_stat.res.error_message);
 		}
 		normalized_root = root_stat.res.entry.path ? string(root_stat.res.entry.path) : bind_data.root_path;
 
-		StatResultGuard target_stat(fs_meta_stat(bind_data.target_dir.c_str(), &ffi_cfg));
+		FfiGuard target_stat(fs_meta_stat(bind_data.target_dir.c_str(), &ffi_cfg), fs_meta_free_stat_result);
 		if (target_stat.res.error_message != nullptr) {
 			throw IOException("fs_populate_cache failed to stat target_dir: %s", target_stat.res.error_message);
 		}
@@ -507,9 +407,8 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 	}
 
 	if (!is_subtree) {
-		FsMetaScanResult raw_summary {};
-		StageDirectoryScan(conn, bind_data.root_path, bind_data.concurrency, ffi_cfg, raw_summary);
-		ScanResultGuard guard(raw_summary);
+		FfiGuard guard(StageDirectoryScan(conn, bind_data.root_path, bind_data.concurrency, ffi_cfg),
+		               fs_meta_free_scan_result);
 		result_root = guard.res.normalized_root ? string(guard.res.normalized_root) : bind_data.root_path;
 		dirs_scanned = guard.res.dirs_scanned;
 		files_scanned = guard.res.files_scanned;
@@ -521,25 +420,21 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 			ExecuteSQLOrThrow(conn, "COMMIT", "Failed to commit directory metadata");
 		} catch (...) {
 			conn.Query("ROLLBACK");
-			conn.Query("DROP TABLE IF EXISTS temp.main._fs_meta_staging");
 			throw;
 		}
-		conn.Query("DROP TABLE IF EXISTS temp.main._fs_meta_staging");
 	} else {
 		mode = "subtree";
 		result_root = normalized_root;
 		auto ancestors = ComputeAncestors(normalized_root, normalized_target);
 
 		if (target_exists) {
-			FsMetaScanResult raw_summary {};
-			StageDirectoryScan(conn, normalized_target, bind_data.concurrency, ffi_cfg, raw_summary);
-			ScanResultGuard guard(raw_summary);
+			FfiGuard guard(StageDirectoryScan(conn, normalized_target, bind_data.concurrency, ffi_cfg),
+			               fs_meta_free_scan_result);
 			dirs_scanned = guard.res.dirs_scanned;
 		}
 
 		auto upsert_stmt = conn.Prepare(StringUtil::Format(fs_metadata_sql::UPSERT_PARENT_DIR, qualified_table));
 		if (upsert_stmt->HasError()) {
-			conn.Query("DROP TABLE IF EXISTS temp.main._fs_meta_staging");
 			throw InvalidInputException("Failed to prepare parent upsert: %s", upsert_stmt->GetError());
 		}
 
@@ -555,10 +450,8 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 			ExecuteSQLOrThrow(conn, "COMMIT", "Failed to commit subtree metadata update");
 		} catch (...) {
 			conn.Query("ROLLBACK");
-			conn.Query("DROP TABLE IF EXISTS temp.main._fs_meta_staging");
 			throw;
 		}
-		conn.Query("DROP TABLE IF EXISTS temp.main._fs_meta_staging");
 	}
 
 	const int64_t duration_ms =
@@ -577,7 +470,8 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 } // namespace
 
 void RegisterPopulateFunctions(ExtensionLoader &loader) {
-	TableFunction populate_fn("fs_populate_cache", {LogicalType::VARCHAR}, PopulateExecute, PopulateBind, PopulateInit);
+	TableFunction populate_fn("fs_populate_cache", {LogicalType::VARCHAR}, PopulateExecute, PopulateBind,
+	                          InitSingleRowState);
 	populate_fn.named_parameters["target_dir"] = LogicalType::VARCHAR;
 	populate_fn.named_parameters["concurrency"] = LogicalType::BIGINT;
 	AddStorageNamedParams(populate_fn);

@@ -58,6 +58,22 @@ pub struct ServerStatus {
     pub url: String,
 }
 
+impl ServerStatus {
+    fn running(host: String, port: u16) -> Self {
+        let url = format!("http://{host}:{port}");
+        Self { running: true, host, port, url }
+    }
+
+    fn stopped() -> Self {
+        Self {
+            running: false,
+            host: String::new(),
+            port: 0,
+            url: String::new(),
+        }
+    }
+}
+
 static SERVER: Mutex<Option<RunningServer>> = Mutex::new(None);
 
 fn quote_sql(val: &str) -> Result<String, String> {
@@ -160,46 +176,42 @@ async fn app_js() -> impl IntoResponse {
     )
 }
 
-async fn api_stat(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<PathQuery>) -> Response {
-    let mut args = match quote_sql(&q.path) {
+async fn run_table_fn(
+    bridge: Arc<QueryBridge>,
+    fn_name: &str,
+    first_arg: &str,
+    mut extra_args: Vec<String>,
+    storage: &StorageParams,
+) -> Response {
+    let mut args = match quote_sql(first_arg) {
         Ok(p) => vec![p],
         Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
     };
-    if let Err(e) = q.storage.append_to(&mut args) {
+    args.append(&mut extra_args);
+    if let Err(e) = storage.append_to(&mut args) {
         return error_response(StatusCode::BAD_REQUEST, e);
     }
-    run_sql(bridge, format!("SELECT * FROM fs_stat({})", args.join(", "))).await
+    run_sql(bridge, format!("SELECT * FROM {fn_name}({})", args.join(", "))).await
+}
+
+async fn api_stat(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<PathQuery>) -> Response {
+    run_table_fn(bridge, "fs_stat", &q.path, Vec::new(), &q.storage).await
 }
 
 async fn api_entries(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<PathQuery>) -> Response {
-    let mut args = match quote_sql(&q.path) {
-        Ok(p) => vec![p],
-        Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
-    };
-    if let Some(limit) = q.limit {
-        args.push(format!("limit := {limit}"));
-    }
-    if let Err(e) = q.storage.append_to(&mut args) {
-        return error_response(StatusCode::BAD_REQUEST, e);
-    }
-    run_sql(bridge, format!("SELECT * FROM fs_list({})", args.join(", "))).await
+    let extra = q.limit.map(|l| format!("limit := {l}")).into_iter().collect();
+    run_table_fn(bridge, "fs_list", &q.path, extra, &q.storage).await
 }
 
 async fn api_populate(State(bridge): State<Arc<QueryBridge>>, Json(req): Json<PopulateRequest>) -> Response {
-    let mut args = match quote_sql(&req.root_path) {
-        Ok(p) => vec![p],
-        Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
-    };
-    if let Err(e) = append_named_opt(&mut args, "target_dir", &req.target_dir) {
+    let mut extra = Vec::new();
+    if let Err(e) = append_named_opt(&mut extra, "target_dir", &req.target_dir) {
         return error_response(StatusCode::BAD_REQUEST, e);
     }
     if let Some(concurrency) = req.concurrency {
-        args.push(format!("concurrency := {concurrency}"));
+        extra.push(format!("concurrency := {concurrency}"));
     }
-    if let Err(e) = req.storage.append_to(&mut args) {
-        return error_response(StatusCode::BAD_REQUEST, e);
-    }
-    run_sql(bridge, format!("SELECT * FROM fs_populate_cache({})", args.join(", "))).await
+    run_table_fn(bridge, "fs_populate_cache", &req.root_path, extra, &req.storage).await
 }
 
 async fn api_roots(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<RootsQuery>) -> Response {
@@ -276,19 +288,13 @@ pub fn start(
             .await;
     });
 
-    let url = format!("http://{host}:{actual_port}");
     *guard = Some(RunningServer {
         host: host.clone(),
         port: actual_port,
         shutdown_tx: Some(shutdown_tx),
     });
 
-    Ok(ServerStatus {
-        running: true,
-        host,
-        port: actual_port,
-        url,
-    })
+    Ok(ServerStatus::running(host, actual_port))
 }
 
 pub fn stop() -> Result<ServerStatus, String> {
@@ -298,29 +304,13 @@ pub fn stop() -> Result<ServerStatus, String> {
             let _ = tx.send(());
         }
     }
-    Ok(ServerStatus {
-        running: false,
-        host: String::new(),
-        port: 0,
-        url: String::new(),
-    })
+    Ok(ServerStatus::stopped())
 }
 
 pub fn status() -> Result<ServerStatus, String> {
     let guard = SERVER.lock().map_err(|_| "UI server lock poisoned".to_owned())?;
-    if let Some(running) = guard.as_ref() {
-        Ok(ServerStatus {
-            running: true,
-            host: running.host.clone(),
-            port: running.port,
-            url: format!("http://{}:{}", running.host, running.port),
-        })
-    } else {
-        Ok(ServerStatus {
-            running: false,
-            host: String::new(),
-            port: 0,
-            url: String::new(),
-        })
-    }
+    Ok(match guard.as_ref() {
+        Some(running) => ServerStatus::running(running.host.clone(), running.port),
+        None => ServerStatus::stopped(),
+    })
 }
