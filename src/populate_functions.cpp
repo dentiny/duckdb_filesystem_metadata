@@ -338,8 +338,8 @@ void RecomputeAncestor(Connection &conn, const string &qualified_table, const st
 struct PopulateBindData : public TableFunctionData {
 	string root_path;
 	string target_dir;
+	string catalog_name;
 	size_t concurrency = 0;
-	StorageConfigParams config;
 };
 
 unique_ptr<FunctionData> PopulateBind(ClientContext &context, TableFunctionBindInput &input,
@@ -349,7 +349,7 @@ unique_ptr<FunctionData> PopulateBind(ClientContext &context, TableFunctionBindI
 	}
 	auto bind_data = make_uniq<PopulateBindData>();
 	bind_data->root_path = input.inputs[0].GetValue<string>();
-	bind_data->config = ExtractStorageConfig(input.named_parameters);
+	bind_data->catalog_name = ExtractOptionalStringParam(input.named_parameters, "catalog_name");
 	bind_data->target_dir = ExtractOptionalStringParam(input.named_parameters, "target_dir");
 	bind_data->concurrency = static_cast<size_t>(ExtractOptionalIntParam(input.named_parameters, "concurrency", 0));
 
@@ -370,9 +370,10 @@ void PopulateExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 	                            std::chrono::system_clock::now().time_since_epoch())
 	                            .count();
 
-	auto schema_status = MetadataSchemaManager::EnsureMigrated(context, bind_data.config.catalog_name);
+	auto schema_status = MetadataSchemaManager::EnsureMigrated(context, bind_data.catalog_name);
 	const string qualified_table = QualifiedMetadataTable(schema_status.catalog_name);
-	auto ffi_cfg = bind_data.config.ToFFI();
+	auto storage_cfg = ResolveStorageConfig(context, bind_data.root_path);
+	auto ffi_cfg = storage_cfg.ToFFI();
 	Connection conn(*context.db);
 	StagingCleanupGuard staging_cleanup(conn);
 
@@ -474,7 +475,7 @@ void RegisterPopulateFunctions(ExtensionLoader &loader) {
 	                          InitSingleRowState);
 	populate_fn.named_parameters["target_dir"] = LogicalType::VARCHAR;
 	populate_fn.named_parameters["concurrency"] = LogicalType::BIGINT;
-	AddStorageNamedParams(populate_fn);
+	populate_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
 	loader.RegisterFunction(populate_fn);
 }
 

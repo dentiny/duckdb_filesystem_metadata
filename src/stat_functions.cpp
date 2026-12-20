@@ -115,7 +115,7 @@ void WriteStatColumns(DataChunk &output, idx_t row_idx, idx_t col_offset, const 
 
 struct StatBindData : public TableFunctionData {
 	string path;
-	StorageConfigParams config;
+	string catalog_name;
 };
 
 unique_ptr<FunctionData> StatBind(ClientContext &context, TableFunctionBindInput &input,
@@ -125,7 +125,7 @@ unique_ptr<FunctionData> StatBind(ClientContext &context, TableFunctionBindInput
 	}
 	auto bind_data = make_uniq<StatBindData>();
 	bind_data->path = input.inputs[0].GetValue<string>();
-	bind_data->config = ExtractStorageConfig(input.named_parameters);
+	bind_data->catalog_name = ExtractOptionalStringParam(input.named_parameters, "catalog_name");
 	AppendStatSchema(names, return_types);
 	return std::move(bind_data);
 }
@@ -135,7 +135,8 @@ void StatExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 		return;
 	}
 	const auto &bind_data = data_p.bind_data->Cast<StatBindData>();
-	auto ffi_cfg = bind_data.config.ToFFI();
+	auto storage_cfg = ResolveStorageConfig(context, bind_data.path);
+	auto ffi_cfg = storage_cfg.ToFFI();
 	FfiGuard guard(fs_meta_stat(bind_data.path.c_str(), &ffi_cfg), fs_meta_free_stat_result);
 
 	if (guard.res.error_message != nullptr) {
@@ -147,7 +148,7 @@ void StatExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 
 	StatRow row = RowFromFFIEntry(guard.res.entry, bind_data.path);
 	if (guard.res.entry.kind == FS_META_KIND_DIRECTORY) {
-		auto cached = LookupCachedDirStats(context, bind_data.config.catalog_name, {row.path});
+		auto cached = LookupCachedDirStats(context, bind_data.catalog_name, {row.path});
 		auto it = cached.find(row.path);
 		if (it != cached.end()) {
 			ApplyCachedStats(row, it->second);
@@ -164,8 +165,8 @@ void StatExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 
 struct ListBindData : public TableFunctionData {
 	string dir_path;
+	string catalog_name;
 	idx_t limit = static_cast<idx_t>(DEFAULT_LIST_LIMIT);
-	StorageConfigParams config;
 };
 
 struct ListGlobalState : public GlobalTableFunctionState {
@@ -181,7 +182,7 @@ unique_ptr<FunctionData> ListBind(ClientContext &context, TableFunctionBindInput
 	}
 	auto bind_data = make_uniq<ListBindData>();
 	bind_data->dir_path = input.inputs[0].GetValue<string>();
-	bind_data->config = ExtractStorageConfig(input.named_parameters);
+	bind_data->catalog_name = ExtractOptionalStringParam(input.named_parameters, "catalog_name");
 	bind_data->limit = static_cast<idx_t>(ExtractOptionalIntParam(input.named_parameters, "limit", DEFAULT_LIST_LIMIT));
 
 	names.push_back("name");
@@ -200,7 +201,8 @@ void ListExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 
 	if (!gstate.initialized) {
 		gstate.initialized = true;
-		auto ffi_cfg = bind_data.config.ToFFI();
+		auto storage_cfg = ResolveStorageConfig(context, bind_data.dir_path);
+		auto ffi_cfg = storage_cfg.ToFFI();
 		FfiGuard guard(fs_meta_list(bind_data.dir_path.c_str(), bind_data.limit, &ffi_cfg), fs_meta_free_list_result);
 		if (guard.res.error_message != nullptr) {
 			throw IOException("fs_list failed: %s", guard.res.error_message);
@@ -217,7 +219,7 @@ void ListExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 		}
 
 		if (!dir_paths.empty()) {
-			auto cached = LookupCachedDirStats(context, bind_data.config.catalog_name, dir_paths);
+			auto cached = LookupCachedDirStats(context, bind_data.catalog_name, dir_paths);
 			for (auto &row : gstate.rows) {
 				if (row.kind != "directory") {
 					continue;
@@ -245,12 +247,12 @@ void ListExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &
 
 void RegisterStatFunctions(ExtensionLoader &loader) {
 	TableFunction stat_fn("fs_stat", {LogicalType::VARCHAR}, StatExecute, StatBind, InitSingleRowState);
-	AddStorageNamedParams(stat_fn);
+	stat_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
 	loader.RegisterFunction(stat_fn);
 
 	TableFunction list_fn("fs_list", {LogicalType::VARCHAR}, ListExecute, ListBind, ListInit);
 	list_fn.named_parameters["limit"] = LogicalType::BIGINT;
-	AddStorageNamedParams(list_fn);
+	list_fn.named_parameters["catalog_name"] = LogicalType::VARCHAR;
 	loader.RegisterFunction(list_fn);
 }
 

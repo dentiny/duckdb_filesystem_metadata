@@ -18,6 +18,8 @@ pub struct FsMetaStorageConfig {
     pub region: *const c_char,
     pub access_key_id: *const c_char,
     pub secret_access_key: *const c_char,
+    pub session_token: *const c_char,
+    pub enable_virtual_host_style: bool,
 }
 
 #[repr(C)]
@@ -235,6 +237,8 @@ unsafe fn parse_config(config: *const FsMetaStorageConfig) -> StorageConfig {
         region: unsafe { opt_c_str(cfg.region) },
         access_key_id: unsafe { opt_c_str(cfg.access_key_id) },
         secret_access_key: unsafe { opt_c_str(cfg.secret_access_key) },
+        session_token: unsafe { opt_c_str(cfg.session_token) },
+        enable_virtual_host_style: cfg.enable_virtual_host_style,
     }
 }
 
