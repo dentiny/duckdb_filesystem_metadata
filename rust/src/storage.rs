@@ -44,7 +44,7 @@ impl EntryInfo {
     }
 }
 
-enum Target {
+pub(crate) enum Target {
     Local(String),
     Object {
         scheme: String,
@@ -54,7 +54,7 @@ enum Target {
     },
 }
 
-fn parse_target(raw: &str) -> Result<Target, String> {
+pub(crate) fn parse_target(raw: &str) -> Result<Target, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("path cannot be empty".to_owned());
@@ -84,7 +84,7 @@ fn parse_target(raw: &str) -> Result<Target, String> {
     Ok(Target::Local(normalize_local(trimmed)))
 }
 
-fn build_s3_operator(bucket: &str, cfg: &StorageConfig) -> Result<Operator, String> {
+pub(crate) fn build_s3_operator(bucket: &str, cfg: &StorageConfig) -> Result<Operator, String> {
     let mut b = S3::default().bucket(bucket);
     if let Some(ep) = config_or_env(&cfg.endpoint, "AWS_ENDPOINT_URL") {
         b = b.endpoint(&ep);

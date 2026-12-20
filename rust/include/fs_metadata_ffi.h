@@ -46,11 +46,70 @@ typedef struct FsMetaListResult {
 	char *error_message;
 } FsMetaListResult;
 
+typedef struct FsMetaScannedListing {
+	const char *subdir_names;
+	int64_t created_at_ns;
+	bool has_created_at_ns;
+	int64_t modified_at_ns;
+	bool has_modified_at_ns;
+	uint64_t file_size_bytes;
+	uint64_t file_count;
+	int64_t file_created_at_ns;
+	bool has_file_created_at_ns;
+	int64_t file_modified_at_ns;
+	bool has_file_modified_at_ns;
+	int64_t oldest_file_modified_at_ns;
+	bool has_oldest_file_modified_at_ns;
+	int64_t latest_file_modified_at_ns;
+	bool has_latest_file_modified_at_ns;
+	const uint8_t *size_sketch;
+	size_t size_sketch_len;
+} FsMetaScannedListing;
+
+typedef struct FsMetaScannedDir {
+	const char *path;
+	uint64_t size_bytes;
+	uint64_t file_count;
+	int64_t mtime_sec;
+	int64_t mtime_nsec;
+	bool has_mtime;
+	int64_t created_at_sec;
+	bool has_created_at;
+	int64_t oldest_file_mtime_sec;
+	bool has_oldest_file_mtime;
+	int64_t latest_file_mtime_sec;
+	bool has_latest_file_mtime;
+	bool has_percentiles;
+	uint64_t size_p50;
+	uint64_t size_p75;
+	uint64_t size_p90;
+	uint64_t size_p99;
+	uint64_t size_p100;
+	const uint8_t *recursive_size_sketch;
+	size_t recursive_size_sketch_len;
+	bool has_listing;
+	FsMetaScannedListing listing;
+} FsMetaScannedDir;
+
+typedef struct FsMetaScanResult {
+	char *normalized_root;
+	uint64_t dirs_scanned;
+	uint64_t files_scanned;
+	uint64_t total_bytes;
+	char *error_message;
+} FsMetaScanResult;
+
+typedef bool (*FsMetaScanRowCallback)(const FsMetaScannedDir *dir, void *user_data);
+
 FsMetaStatResult fs_meta_stat(const char *path, const FsMetaStorageConfig *config);
 void fs_meta_free_stat_result(FsMetaStatResult *result);
 
 FsMetaListResult fs_meta_list(const char *dir_path, size_t limit, const FsMetaStorageConfig *config);
 void fs_meta_free_list_result(FsMetaListResult *result);
+
+FsMetaScanResult fs_meta_scan_dir(const char *root_path, size_t concurrency, const FsMetaStorageConfig *config,
+                                  FsMetaScanRowCallback callback, void *user_data);
+void fs_meta_free_scan_result(FsMetaScanResult *result);
 
 #ifdef __cplusplus
 }
