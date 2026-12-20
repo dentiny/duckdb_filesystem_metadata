@@ -15,7 +15,7 @@ bool IsBlank(const string &input) {
 }
 
 string QuoteStringLiteral(const string &value) {
-	return "'" + StringUtil::Replace(value, "'", "''") + "'";
+	return StringUtil::Format("'%s'", StringUtil::Replace(value, "'", "''"));
 }
 
 unique_ptr<QueryResult> ExecuteSQLOrThrow(Connection &conn, const string &query, const string &error_prefix) {

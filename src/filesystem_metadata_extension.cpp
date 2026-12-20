@@ -3,11 +3,13 @@
 #include "filesystem_metadata_extension.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "schema_functions.hpp"
+#include "stat_functions.hpp"
 
 namespace duckdb {
 
 static void LoadInternal(ExtensionLoader &loader) {
 	RegisterSchemaFunctions(loader);
+	RegisterStatFunctions(loader);
 }
 
 void FilesystemMetadataExtension::Load(ExtensionLoader &loader) {

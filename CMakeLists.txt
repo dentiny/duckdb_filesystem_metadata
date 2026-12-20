@@ -116,9 +116,11 @@ add_custom_target(fs_metadata_rust DEPENDS "${FS_METADATA_RUST_LIB}")
 
 set(EXTENSION_SOURCES
     src/filesystem_metadata_extension.cpp
+    src/metadata_cache.cpp
     src/metadata_schema.cpp
     src/schema_functions.cpp
-    src/sql_utils.cpp)
+    src/sql_utils.cpp
+    src/stat_functions.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
