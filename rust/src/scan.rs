@@ -8,7 +8,7 @@ use dir_metadata::{
 };
 
 use crate::storage::{StorageConfig, Target, build_s3_operator, parse_target};
-use crate::util::{join_local, object_uri};
+use crate::util::{join_local, s3_uri};
 
 pub struct ScanSummary {
     pub normalized_root: String,
@@ -25,13 +25,13 @@ impl ListingCache for NoListings {
     }
 }
 
-fn join_object(scheme: &str, bucket: &str, prefix: &str, rel: &str) -> String {
+fn join_s3(bucket: &str, prefix: &str, rel: &str) -> String {
     if rel.is_empty() {
-        object_uri(scheme, bucket, prefix)
+        s3_uri(bucket, prefix)
     } else if prefix.is_empty() {
-        object_uri(scheme, bucket, rel)
+        s3_uri(bucket, rel)
     } else {
-        object_uri(scheme, bucket, &format!("{prefix}/{rel}"))
+        s3_uri(bucket, &format!("{prefix}/{rel}"))
     }
 }
 
@@ -83,18 +83,15 @@ where
         }
         #[cfg(not(unix))]
         Target::Local(root) => Err(format!("local directory scan is only supported on Unix ('{root}')")),
-        Target::Object {
-            scheme, bucket, key, ..
-        } => {
+        Target::S3 { bucket, key, .. } => {
             let op = build_s3_operator(&bucket, cfg)?;
             let backend = ObjectStorageBackend::new(op);
-            let backend_root = object_uri("s3", &bucket, &key);
-            let normalized_root = object_uri(&scheme, &bucket, &key);
+            let normalized_root = s3_uri(&bucket, &key);
             let mut dirs_scanned = 0u64;
 
-            let root_meta = scan_stream(&backend, &backend_root, workers, None, |rel, meta| {
+            let root_meta = scan_stream(&backend, &normalized_root, workers, None, |rel, meta| {
                 dirs_scanned += 1;
-                let path = join_object(&scheme, &bucket, &key, &rel);
+                let path = join_s3(&bucket, &key, &rel);
                 let res = on_dir(path, &meta, None).map_err(dir_metadata::Error::callback);
                 std::future::ready(res)
             })
@@ -120,16 +117,14 @@ pub async fn direct_listing(raw_path: &str, cfg: &StorageConfig) -> Result<Listi
             .map_err(|e| format!("failed to list direct entries of '{dir}': {e}")),
         #[cfg(not(unix))]
         Target::Local(dir) => Err(format!("local directory listing is only supported on Unix ('{dir}')")),
-        Target::Object {
-            scheme, bucket, key, ..
-        } => {
+        Target::S3 { bucket, key, .. } => {
             let op = build_s3_operator(&bucket, cfg)?;
             let backend = ObjectStorageBackend::new(op);
-            let backend_dir = object_uri("s3", &bucket, &key);
+            let uri = s3_uri(&bucket, &key);
             backend
-                .list_dir(&backend_dir)
+                .list_dir(&uri)
                 .await
-                .map_err(|e| format!("failed to list direct entries of '{}': {e}", object_uri(&scheme, &bucket, &key)))
+                .map_err(|e| format!("failed to list direct entries of '{uri}': {e}"))
         }
     }
 }

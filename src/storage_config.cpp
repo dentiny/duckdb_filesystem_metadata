@@ -6,7 +6,6 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 
@@ -17,22 +16,6 @@ namespace {
 struct SingleRowGlobalState : public GlobalTableFunctionState {
 	bool done = false;
 };
-
-unique_ptr<BaseSecret> CreateOciSecretFromConfig(ClientContext &context, CreateSecretInput &input) {
-	auto scope = input.scope.empty() ? vector<string> {"oci://"} : input.scope;
-	auto secret = make_uniq<KeyValueSecret>(std::move(scope), input.type, input.provider, input.name);
-
-	secret->TrySetValue("key_id", input);
-	secret->TrySetValue("secret", input);
-	secret->TrySetValue("session_token", input);
-	secret->TrySetValue("region", input);
-	secret->TrySetValue("endpoint", input);
-	secret->TrySetValue("use_ssl", input);
-	secret->TrySetValue("url_style", input);
-	secret->redact_keys = {"secret", "session_token"};
-
-	return std::move(secret);
-}
 
 bool TryGetSecretString(const KeyValueSecret &kv, const char *key, string &out) {
 	Value val;
@@ -45,49 +28,15 @@ bool TryGetSecretString(const KeyValueSecret &kv, const char *key, string &out) 
 
 } // namespace
 
-void RegisterSecretFunctions(ExtensionLoader &loader) {
-	SecretType oci_type;
-	oci_type.name = "oci";
-	oci_type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
-	oci_type.default_provider = "config";
-	loader.RegisterSecretType(oci_type);
-
-	CreateSecretFunction oci_config_fn;
-	oci_config_fn.secret_type = "oci";
-	oci_config_fn.provider = "config";
-	oci_config_fn.function = CreateOciSecretFromConfig;
-	oci_config_fn.named_parameters["key_id"] = LogicalType::VARCHAR;
-	oci_config_fn.named_parameters["secret"] = LogicalType::VARCHAR;
-	oci_config_fn.named_parameters["session_token"] = LogicalType::VARCHAR;
-	oci_config_fn.named_parameters["region"] = LogicalType::VARCHAR;
-	oci_config_fn.named_parameters["endpoint"] = LogicalType::VARCHAR;
-	oci_config_fn.named_parameters["use_ssl"] = LogicalType::BOOLEAN;
-	oci_config_fn.named_parameters["url_style"] = LogicalType::VARCHAR;
-	loader.RegisterFunction(oci_config_fn);
-}
-
 StorageConfigParams ResolveStorageConfig(ClientContext &context, const string &path) {
 	StorageConfigParams params;
-	const string lower = StringUtil::Lower(path);
-	vector<const char *> secret_types;
-	if (StringUtil::StartsWith(lower, "s3://")) {
-		secret_types = {"s3"};
-	} else if (StringUtil::StartsWith(lower, "oci://")) {
-		secret_types = {"oci", "s3"};
-	} else {
+	if (!StringUtil::StartsWith(StringUtil::Lower(path), "s3://")) {
 		return params;
 	}
 
 	auto &secret_manager = SecretManager::Get(context);
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
-
-	SecretMatch match;
-	for (const char *type : secret_types) {
-		match = secret_manager.LookupSecret(transaction, path, type);
-		if (match.HasMatch()) {
-			break;
-		}
-	}
+	auto match = secret_manager.LookupSecret(transaction, path, "s3");
 	if (!match.HasMatch()) {
 		return params;
 	}

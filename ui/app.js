@@ -82,7 +82,7 @@ function isUnderRoot(root, path) {
 
 function parentOf(path) {
   if (!path || path === '/' || path === '.') return null;
-  const objMatch = path.match(/^((?:s3|oci):\/\/[^/]+)(?:\/(.*))?$/);
+  const objMatch = path.match(/^(s3:\/\/[^/]+)(?:\/(.*))?$/);
   if (objMatch) {
     const bucketRoot = objMatch[1];
     const key = (objMatch[2] || '').replace(/^\/+|\/+$/g, '');
@@ -97,7 +97,7 @@ function parentOf(path) {
 
 function breadcrumbParts(path) {
   const parts = [];
-  const objMatch = path.match(/^((?:s3|oci):\/\/[^/]+)(?:\/(.*))?$/);
+  const objMatch = path.match(/^(s3:\/\/[^/]+)(?:\/(.*))?$/);
   if (objMatch) {
     const root = objMatch[1];
     parts.push({ label: root, path: root });
@@ -289,7 +289,7 @@ function renderCurrentHeader() {
   const parts = breadcrumbParts(path);
   $('dir-title').textContent = parts[parts.length - 1]?.label || path;
   $('dir-subtitle').textContent = path;
-  $('dir-eyebrow').textContent = /^(s3|oci):\/\//.test(path) ? 'Object Storage Prefix' : 'Directory';
+  $('dir-eyebrow').textContent = path.startsWith('s3://') ? 'Object Storage Prefix' : 'Directory';
 
   const attrBtn = $('btn-current-attrs');
   if (state.currentStat && state.currentStat.is_cached) {

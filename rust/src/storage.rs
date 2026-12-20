@@ -5,7 +5,7 @@ use std::path::Path;
 use futures::TryStreamExt;
 use opendal::{EntryMode, ErrorKind, Operator, services::S3};
 
-use crate::util::{config_or_env, join_local, normalize_local, object_uri, to_epoch};
+use crate::util::{config_or_env, join_local, normalize_local, s3_uri, to_epoch};
 
 #[derive(Default)]
 pub struct StorageConfig {
@@ -48,8 +48,7 @@ impl EntryInfo {
 
 pub(crate) enum Target {
     Local(String),
-    Object {
-        scheme: String,
+    S3 {
         bucket: String,
         key: String,
         explicit_dir: bool,
@@ -61,27 +60,24 @@ pub(crate) fn parse_target(raw: &str) -> Result<Target, String> {
     if trimmed.is_empty() {
         return Err("path cannot be empty".to_owned());
     }
-    for scheme in ["s3", "oci"] {
-        if let Some(rest) = trimmed.strip_prefix(&format!("{scheme}://")) {
-            let explicit_dir = rest.ends_with('/');
-            let rest = rest.trim_matches('/');
-            if rest.is_empty() {
-                return Err(format!("missing bucket name in '{trimmed}'"));
-            }
-            let (bucket, key) = rest
-                .split_once('/')
-                .map(|(b, k)| {
-                    let norm_k = k.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
-                    (b.to_owned(), norm_k)
-                })
-                .unwrap_or_else(|| (rest.to_owned(), String::new()));
-            return Ok(Target::Object {
-                scheme: scheme.to_owned(),
-                bucket,
-                key,
-                explicit_dir,
-            });
+    if let Some(rest) = trimmed.strip_prefix("s3://") {
+        let explicit_dir = rest.ends_with('/');
+        let rest = rest.trim_matches('/');
+        if rest.is_empty() {
+            return Err(format!("missing bucket name in '{trimmed}'"));
         }
+        let (bucket, key) = rest
+            .split_once('/')
+            .map(|(b, k)| {
+                let norm_k = k.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/");
+                (b.to_owned(), norm_k)
+            })
+            .unwrap_or_else(|| (rest.to_owned(), String::new()));
+        return Ok(Target::S3 {
+            bucket,
+            key,
+            explicit_dir,
+        });
     }
     Ok(Target::Local(normalize_local(trimmed)))
 }
@@ -148,13 +144,12 @@ pub async fn stat_path(raw_path: &str, cfg: &StorageConfig) -> Result<EntryInfo,
             }),
             Err(e) => Err(format!("failed to stat '{path}': {e}")),
         },
-        Target::Object {
-            scheme,
+        Target::S3 {
             bucket,
             key,
             explicit_dir,
         } => {
-            let uri = object_uri(&scheme, &bucket, &key);
+            let uri = s3_uri(&bucket, &key);
             if key.is_empty() || explicit_dir {
                 return Ok(EntryInfo::dir(uri));
             }
@@ -194,23 +189,21 @@ pub async fn list_dir(
             }
             Ok((entries, truncated))
         }
-        Target::Object {
-            scheme, bucket, key, ..
-        } => {
+        Target::S3 { bucket, key, .. } => {
             let op = build_s3_operator(&bucket, cfg)?;
             let prefix = if key.is_empty() { String::new() } else { format!("{key}/") };
             let mut lister = op
                 .lister_with(&prefix)
                 .recursive(false)
                 .await
-                .map_err(|e| format!("failed to list '{}': {e}", object_uri(&scheme, &bucket, &key)))?;
+                .map_err(|e| format!("failed to list '{}': {e}", s3_uri(&bucket, &key)))?;
 
             let mut entries = Vec::new();
             let mut truncated = false;
             while let Some(item) = lister
                 .try_next()
                 .await
-                .map_err(|e| format!("failed while listing '{}': {e}", object_uri(&scheme, &bucket, &key)))?
+                .map_err(|e| format!("failed while listing '{}': {e}", s3_uri(&bucket, &key)))?
             {
                 let item_key = item.path().trim_matches('/');
                 if item_key.is_empty() || item_key == key {
@@ -222,7 +215,7 @@ pub async fn list_dir(
                 }
                 entries.push(entry_from_opendal_meta(
                     Some(name),
-                    object_uri(&scheme, &bucket, item_key),
+                    s3_uri(&bucket, item_key),
                     item.metadata(),
                 ));
                 if limit > 0 && entries.len() > limit {

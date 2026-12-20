@@ -45,12 +45,12 @@ pub fn join_local(root: &str, rel: &str) -> String {
     }
 }
 
-pub fn object_uri(scheme: &str, bucket: &str, key: &str) -> String {
+pub fn s3_uri(bucket: &str, key: &str) -> String {
     let k = key.trim_matches('/');
     if k.is_empty() {
-        format!("{scheme}://{bucket}")
+        format!("s3://{bucket}")
     } else {
-        format!("{scheme}://{bucket}/{k}")
+        format!("s3://{bucket}/{k}")
     }
 }
 

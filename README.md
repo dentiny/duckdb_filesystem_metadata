@@ -1,6 +1,6 @@
 # filesystem_metadata
 
-A DuckDB extension for indexing, caching, querying, and visually browsing **recursive directory metadata** across local POSIX filesystems and S3-compatible / OCI object storage.
+A DuckDB extension for indexing, caching, querying, and visually browsing **recursive directory metadata** across local POSIX filesystems and S3 / S3-compatible object storage.
 
 Powered by DuckDB for analytical querying and persistent metadata storage, [`dentiny/dir-metadata`](https://github.com/dentiny/dir-metadata) + [Apache OpenDAL](https://opendal.apache.org/) in Rust for concurrent scanning and mergeable KLL size sketches, and [`duck_schema`](https://github.com/dentiny/duckdb_schema_management) for versioned metadata schema management.
 
@@ -12,7 +12,7 @@ Powered by DuckDB for analytical querying and persistent metadata storage, [`den
 Reading metadata for a single file is cheap (`stat` / `HEAD`), so most tools work well at the file level. **Directory-level recursive metadata**, however, is expensive and slow to obtain on demand:
 
 - On large local or shared POSIX filesystems (NFS, Lustre, GPFS), running `du` or `find` across millions of files takes minutes to hours and stalls shared metadata servers.
-- On object storage (S3, OCI Object Storage), directories do not exist as native objects at all — computing the size or file count of a prefix requires paginated `ListObjectsV2` scans every time.
+- On object storage (S3 / S3-compatible buckets), directories do not exist as native objects at all — computing the size or file count of a prefix requires paginated `ListObjectsV2` scans every time.
 
 `filesystem_metadata` scans a directory tree or bucket prefix **once** with high concurrency in Rust, persists per-directory summaries into a DuckDB table (`_fs_metadata.dir_metadata` with an ART primary-key index on `path`), and serves subsequent directory lookups and listings instantly from cache while keeping individual file metadata live. When a single subdirectory changes, an **incremental subtree scan** refreshes only that subtree and cascades updated stats up its ancestor chain without re-scanning untouched siblings.
 
@@ -51,12 +51,11 @@ SELECT * FROM fs_metadata_init();
 SELECT * FROM fs_metadata_schema_version();
 ```
 
-### 2. Configure object storage backends via `CREATE SECRET` (optional)
+### 2. Configure S3 backends via `CREATE SECRET` (optional)
 
-For local POSIX directories, no secret is needed. For `s3://` or `oci://` backends, configure credentials and endpoints using standard DuckDB [`CREATE SECRET`](https://duckdb.org/docs/stable/sql/statements/create_secret.html) — `fs_populate_cache`, `fs_stat`, `fs_list`, and the embedded Web UI all resolve the best matching secret automatically by URI scope:
+For local POSIX directories, no secret is needed. For `s3://` backends (AWS S3 or any S3-compatible object store), configure credentials and endpoints using standard DuckDB [`CREATE SECRET`](https://duckdb.org/docs/stable/sql/statements/create_secret.html) — `fs_populate_cache`, `fs_stat`, `fs_list`, and the embedded Web UI all resolve the best matching `s3` secret automatically by URI scope:
 
 ```sql
--- Standard S3 (or S3-compatible MinIO / R2) via DuckDB's s3 secret type
 CREATE SECRET my_s3 (
     TYPE s3,
     KEY_ID '...',
@@ -65,21 +64,11 @@ CREATE SECRET my_s3 (
     ENDPOINT 's3.us-east-1.amazonaws.com',
     SCOPE 's3://training-lake'
 );
-
--- OCI Object Storage (S3-compatible) via the extension's oci secret type
-CREATE SECRET my_oci (
-    TYPE oci,
-    KEY_ID '...',
-    SECRET '...',
-    REGION 'us-ashburn-1',
-    ENDPOINT '<namespace>.compat.objectstorage.us-ashburn-1.oraclecloud.com',
-    SCOPE 'oci://training-lake'
-);
 ```
 
 ### 3. Populate the directory metadata cache
 
-#### Full scan (local directory or S3 / OCI bucket prefix)
+#### Full scan (local directory or S3 bucket prefix)
 
 ```sql
 -- Local directory (automatically initializes schema if needed)
@@ -151,7 +140,7 @@ SELECT * FROM fs_ui_stop();
 ```
 
 #### Locations & Cached Roots
-Enter any local path or `s3://` / `oci://` URI (credentials are automatically resolved from DuckDB `CREATE SECRET`) or jump directly into any directory already cached in DuckDB:
+Enter any local path or `s3://` URI (credentials are automatically resolved from DuckDB `CREATE SECRET`) or jump directly into any directory already cached in DuckDB:
 
 ![Locations and Cached Roots](docs/images/ui-locations.png)
 

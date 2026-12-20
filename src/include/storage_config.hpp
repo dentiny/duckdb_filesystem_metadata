@@ -11,7 +11,6 @@ namespace duckdb {
 
 class ClientContext;
 class DataChunk;
-class ExtensionLoader;
 
 struct StorageConfigParams {
 	string endpoint;
@@ -24,12 +23,7 @@ struct StorageConfigParams {
 	FsMetaStorageConfig ToFFI() const;
 };
 
-// Registers the 'oci' secret type (S3-compatible config) with DuckDB's SecretManager.
-// Standard 's3' secrets are provided by DuckDB's httpfs extension and resolved automatically.
-void RegisterSecretFunctions(ExtensionLoader &loader);
-
-// Resolves object-storage credentials and endpoint for `path` from DuckDB's SecretManager
-// (matching 's3' secrets for s3:// paths, and 'oci' or 's3' secrets for oci:// paths).
+// Resolves S3 credentials and endpoint for `s3://` paths from DuckDB's SecretManager (`TYPE s3`).
 StorageConfigParams ResolveStorageConfig(ClientContext &context, const string &path);
 
 string ExtractOptionalStringParam(const named_argument_map_t &named_parameters, const char *name,

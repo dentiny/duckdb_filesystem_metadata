@@ -5,13 +5,11 @@
 #include "populate_functions.hpp"
 #include "schema_functions.hpp"
 #include "stat_functions.hpp"
-#include "storage_config.hpp"
 #include "ui_functions.hpp"
 
 namespace duckdb {
 
 static void LoadInternal(ExtensionLoader &loader) {
-	RegisterSecretFunctions(loader);
 	RegisterSchemaFunctions(loader);
 	RegisterStatFunctions(loader);
 	RegisterPopulateFunctions(loader);
