@@ -1,8 +1,12 @@
 #pragma once
 
-#include "duckdb.hpp"
+#include "duckdb/main/extension.hpp"
+
+#include <string>
 
 namespace duckdb {
+
+class ExtensionLoader;
 
 class FilesystemMetadataExtension : public Extension {
 public:
