@@ -6,7 +6,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/query_result.hpp"
-#include "duckdb/parser/keyword_helper.hpp"
 #include "metadata_schema.hpp"
 #include "sql_utils.hpp"
 
@@ -98,10 +97,7 @@ unordered_map<string, FsMetaDirStats> LookupCachedDirStats(ClientContext &contex
 	std::sort(sorted.begin(), sorted.end());
 	sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
 
-	const string qualified_table = StringUtil::Format(
-	    "%s.%s.%s", KeywordHelper::WriteQuoted(resolved_catalog, '"'),
-	    KeywordHelper::WriteQuoted(MetadataSchemaManager::SCHEMA_NAME, '"'),
-	    KeywordHelper::WriteQuoted(MetadataSchemaManager::DIR_METADATA_TABLE, '"'));
+	const string qualified_table = QualifiedMetadataTable(resolved_catalog);
 
 	for (idx_t offset = 0; offset < sorted.size(); offset += LOOKUP_CHUNK_SIZE) {
 		const idx_t end = std::min<idx_t>(offset + LOOKUP_CHUNK_SIZE, sorted.size());
