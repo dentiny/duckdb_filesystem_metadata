@@ -21,7 +21,8 @@ namespace duckdb {
 namespace {
 
 constexpr const char *DEFAULT_UI_HOST = "127.0.0.1";
-constexpr uint16_t DEFAULT_UI_PORT = 8080;
+// Port 0 lets the OS assign an available ephemeral port.
+constexpr uint16_t DEFAULT_UI_PORT = 0;
 
 struct UiDatabaseHolder {
 	std::mutex mu;
