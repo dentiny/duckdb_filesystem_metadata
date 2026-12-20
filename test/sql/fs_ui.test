@@ -1,0 +1,28 @@
+# name: test/sql/fs_ui.test
+# description: test fs_ui_start, fs_ui_status, and fs_ui_stop lifecycle
+# group: [sql]
+
+require filesystem_metadata
+
+# Initially not running
+query I
+SELECT running FROM fs_ui_status();
+----
+false
+
+# Start on an OS-assigned free port
+query III
+SELECT running, host, port > 0 FROM fs_ui_start(port := 0);
+----
+true	127.0.0.1	true
+
+query I
+SELECT running FROM fs_ui_status();
+----
+true
+
+# Stop cleanly
+query I
+SELECT running FROM fs_ui_stop();
+----
+false

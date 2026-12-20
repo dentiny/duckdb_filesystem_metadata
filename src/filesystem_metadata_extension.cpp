@@ -5,6 +5,7 @@
 #include "populate_functions.hpp"
 #include "schema_functions.hpp"
 #include "stat_functions.hpp"
+#include "ui_functions.hpp"
 
 namespace duckdb {
 
@@ -12,6 +13,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterSchemaFunctions(loader);
 	RegisterStatFunctions(loader);
 	RegisterPopulateFunctions(loader);
+	RegisterUiFunctions(loader);
 }
 
 void FilesystemMetadataExtension::Load(ExtensionLoader &loader) {

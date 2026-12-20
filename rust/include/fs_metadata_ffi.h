@@ -129,6 +129,16 @@ typedef struct FsMetaDirectListingResult {
 } FsMetaDirectListingResult;
 
 typedef bool (*FsMetaScanRowCallback)(const FsMetaScannedDir *dir, void *user_data);
+typedef char *(*FsMetaUiQueryCallback)(const char *sql, void *user_data, char **out_error);
+typedef void (*FsMetaUiFreeStringCallback)(char *ptr);
+
+typedef struct FsMetaUiStatus {
+	bool running;
+	char *host;
+	uint16_t port;
+	char *url;
+	char *error_message;
+} FsMetaUiStatus;
 
 FsMetaStatResult fs_meta_stat(const char *path, const FsMetaStorageConfig *config);
 void fs_meta_free_stat_result(FsMetaStatResult *result);
@@ -147,6 +157,12 @@ void fs_meta_free_merged_stats(FsMetaMergedStats *result);
 
 FsMetaDirectListingResult fs_meta_direct_listing(const char *dir_path, const FsMetaStorageConfig *config);
 void fs_meta_free_direct_listing(FsMetaDirectListingResult *result);
+
+FsMetaUiStatus fs_meta_ui_start(const char *host, uint16_t port, FsMetaUiQueryCallback query_cb,
+                                FsMetaUiFreeStringCallback free_cb, void *user_data);
+FsMetaUiStatus fs_meta_ui_stop(void);
+FsMetaUiStatus fs_meta_ui_status(void);
+void fs_meta_free_ui_status(FsMetaUiStatus *status);
 
 #ifdef __cplusplus
 }
