@@ -1,0 +1,35 @@
+use std::env;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn to_epoch(t: SystemTime) -> (i64, i64) {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, d.subsec_nanos() as i64),
+        Err(e) => (-(e.duration().as_secs() as i64), 0),
+    }
+}
+
+pub fn normalize_local(raw: &str) -> String {
+    let is_abs = raw.starts_with('/');
+    let parts: Vec<&str> = raw.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    match (is_abs, parts.is_empty()) {
+        (true, true) => "/".to_owned(),
+        (false, true) => ".".to_owned(),
+        (true, false) => format!("/{}", parts.join("/")),
+        (false, false) => parts.join("/"),
+    }
+}
+
+pub fn object_uri(scheme: &str, bucket: &str, key: &str) -> String {
+    let k = key.trim_matches('/');
+    if k.is_empty() {
+        format!("{scheme}://{bucket}")
+    } else {
+        format!("{scheme}://{bucket}/{k}")
+    }
+}
+
+pub fn config_or_env(opt: &Option<String>, key: &str) -> Option<String> {
+    opt.clone()
+        .or_else(|| env::var(key).ok())
+        .filter(|s| !s.is_empty())
+}
