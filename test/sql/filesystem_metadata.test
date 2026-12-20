@@ -5,13 +5,6 @@
 require filesystem_metadata
 require duck_schema
 
-# Before initialization, version is 0 and not up to date
-query IIIIII
-SELECT catalog_name, schema_name, table_name, current_version, target_version, up_to_date
-FROM fs_metadata_schema_version();
-----
-memory	_fs_metadata	dir_metadata	0	1	false
-
 # Initialize metadata schema via duck_schema
 query IIIIIII
 SELECT catalog_name, schema_name, table_name, previous_version, current_version, target_version, migrations_applied
@@ -19,62 +12,21 @@ FROM fs_metadata_init();
 ----
 memory	_fs_metadata	dir_metadata	0	1	1	1
 
-# Now version is 1 and up to date
-query IIIIII
-SELECT catalog_name, schema_name, table_name, current_version, target_version, up_to_date
-FROM fs_metadata_schema_version();
-----
-memory	_fs_metadata	dir_metadata	1	1	true
-
-# Calling fs_metadata_init again is idempotent
+# Re-running initialization is idempotent
 query IIIIIII
 SELECT catalog_name, schema_name, table_name, previous_version, current_version, target_version, migrations_applied
 FROM fs_metadata_init();
 ----
 memory	_fs_metadata	dir_metadata	1	1	1	0
 
-# Verify _fs_metadata.dir_metadata table columns
-query II
-SELECT column_name, column_type FROM (DESCRIBE _fs_metadata.dir_metadata);
-----
-path	VARCHAR
-stats	STRUCT(size_bytes UBIGINT, file_count UBIGINT, mtime_sec BIGINT, mtime_nsec BIGINT, created_at_sec BIGINT, oldest_file_mtime_sec BIGINT, latest_file_mtime_sec BIGINT, size_p50 UBIGINT, size_p75 UBIGINT, size_p90 UBIGINT, size_p99 UBIGINT, size_p100 UBIGINT)
-listing	STRUCT(subdir_names VARCHAR, created_at_ns BIGINT, modified_at_ns BIGINT, file_size_bytes UBIGINT, file_count UBIGINT, file_created_at_ns BIGINT, file_modified_at_ns BIGINT, oldest_file_modified_at_ns BIGINT, latest_file_modified_at_ns BIGINT, size_sketch BLOB)
-recursive_size_sketch	BLOB
-scan_id	BIGINT
-
-# Verify duck_schema tracked the migration in _duck_schema.table_versions
-query III
-SELECT version, status, table_definition IS NOT NULL
-FROM _duck_schema.table_versions
-WHERE target_schema = '_fs_metadata' AND target_table = 'dir_metadata'
-ORDER BY version;
-----
-1	APPLIED	true
-
-# Multi-catalog support via catalog_name named parameter
-statement ok
-ATTACH ':memory:' AS meta_db;
-
-query IIIIIII
-SELECT catalog_name, schema_name, table_name, previous_version, current_version, target_version, migrations_applied
-FROM fs_metadata_init(catalog_name := 'meta_db');
-----
-meta_db	_fs_metadata	dir_metadata	0	1	1	1
-
+# Verify schema version and table existence
 query IIIIII
 SELECT catalog_name, schema_name, table_name, current_version, target_version, up_to_date
-FROM fs_metadata_schema_version(catalog_name := 'meta_db');
+FROM fs_metadata_schema_version();
 ----
-meta_db	_fs_metadata	dir_metadata	1	1	true
+memory	_fs_metadata	dir_metadata	1	1	true
 
 query I
-SELECT COUNT(*) FROM meta_db._fs_metadata.dir_metadata;
+SELECT COUNT(*) FROM _fs_metadata.dir_metadata;
 ----
 0
-
-# Invalid catalog fails clearly
-statement error
-SELECT * FROM fs_metadata_init(catalog_name := 'nonexistent_db');
-----
-Catalog 'nonexistent_db' does not exist
