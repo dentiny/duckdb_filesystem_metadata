@@ -10,7 +10,6 @@ class QueryResult;
 
 bool IsBlank(const string &input);
 string QuoteStringLiteral(const string &value);
-string EscapeLikePattern(const string &value);
 string QualifiedMetadataTable(const string &catalog_name);
 unique_ptr<QueryResult> ExecuteSQLOrThrow(Connection &conn, const string &query, const string &error_prefix);
 

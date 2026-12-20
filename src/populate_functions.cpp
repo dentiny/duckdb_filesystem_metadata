@@ -108,14 +108,14 @@ bool StageRowCallback(const FsMetaScannedDir *dir, void *user_data) {
 
 string BuildScopeDeletePredicate(const string &normalized_root) {
 	if (normalized_root == "/") {
-		return "path LIKE '/%'";
+		return "starts_with(path, '/')";
 	}
 	if (normalized_root == ".") {
-		return "path NOT LIKE '/%' AND path NOT LIKE '%://%'";
+		return "NOT starts_with(path, '/') AND NOT contains(path, '://')";
 	}
-	const string prefix_pattern = StringUtil::Format("%s/%%", EscapeLikePattern(normalized_root));
-	return StringUtil::Format("path = %s OR path LIKE %s ESCAPE '\\'", QuoteStringLiteral(normalized_root),
-	                          QuoteStringLiteral(prefix_pattern));
+	const string prefix = StringUtil::Format("%s/", normalized_root);
+	return StringUtil::Format("path = %s OR starts_with(path, %s)", QuoteStringLiteral(normalized_root),
+	                          QuoteStringLiteral(prefix));
 }
 
 void PublishStagedRows(Connection &conn, const string &catalog_name, const string &normalized_root, int64_t scan_id) {
