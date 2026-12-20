@@ -19,6 +19,8 @@ typedef struct FsMetaStorageConfig {
 	const char *region;
 	const char *access_key_id;
 	const char *secret_access_key;
+	const char *session_token;
+	bool enable_virtual_host_style;
 } FsMetaStorageConfig;
 
 typedef struct FsMetaEntry {

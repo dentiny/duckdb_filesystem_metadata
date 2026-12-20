@@ -74,3 +74,24 @@ FROM _fs_metadata.dir_metadata m, baseline b
 WHERE m.path = 'src';
 ----
 true	true	true
+
+# DuckDB CREATE SECRET (TYPE oci) registration and redaction
+statement ok
+CREATE SECRET test_oci (
+    TYPE oci,
+    KEY_ID 'test_key',
+    SECRET 'super_secret_value',
+    REGION 'us-ashburn-1',
+    ENDPOINT 'example.compat.objectstorage.us-ashburn-1.oraclecloud.com',
+    SCOPE 'oci://my-bucket'
+);
+
+query IIII
+SELECT name, type, scope[1], contains(secret_string, 'super_secret_value')
+FROM duckdb_secrets()
+WHERE name = 'test_oci';
+----
+test_oci	oci	oci://my-bucket	false
+
+statement ok
+DROP SECRET test_oci;

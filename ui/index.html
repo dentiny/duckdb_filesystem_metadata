@@ -22,7 +22,7 @@
       </div>
       <div class="top-actions">
         <button type="button" id="btn-home">Locations</button>
-        <button type="button" id="btn-settings">Storage Config</button>
+        <button type="button" id="btn-settings">Catalog</button>
       </div>
     </header>
 
@@ -30,11 +30,8 @@
       <section class="config-drawer" id="config-drawer" hidden>
         <div class="config-grid">
           <label>Catalog Name<input type="text" id="cfg-catalog" placeholder="(default)" /></label>
-          <label>S3 / OCI Endpoint<input type="text" id="cfg-endpoint" placeholder="https://..." /></label>
-          <label>Region<input type="text" id="cfg-region" placeholder="us-east-1" /></label>
-          <label>Access Key ID<input type="text" id="cfg-access-key" autocomplete="off" /></label>
-          <label>Secret Access Key<input type="password" id="cfg-secret-key" autocomplete="off" /></label>
         </div>
+        <p class="config-hint">S3 and OCI credentials &amp; endpoints are resolved automatically from DuckDB <code>CREATE SECRET</code>.</p>
       </section>
 
       <!-- Home / Locations View -->

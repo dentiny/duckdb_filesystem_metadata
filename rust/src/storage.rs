@@ -13,6 +13,8 @@ pub struct StorageConfig {
     pub region: Option<String>,
     pub access_key_id: Option<String>,
     pub secret_access_key: Option<String>,
+    pub session_token: Option<String>,
+    pub enable_virtual_host_style: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,12 @@ pub(crate) fn build_s3_operator(bucket: &str, cfg: &StorageConfig) -> Result<Ope
     }
     if let Some(sk) = config_or_env(&cfg.secret_access_key, "AWS_SECRET_ACCESS_KEY") {
         b = b.secret_access_key(&sk);
+    }
+    if let Some(st) = config_or_env(&cfg.session_token, "AWS_SESSION_TOKEN") {
+        b = b.session_token(&st);
+    }
+    if cfg.enable_virtual_host_style {
+        b = b.enable_virtual_host_style();
     }
     Operator::new(b)
         .map(opendal::OperatorBuilder::finish)

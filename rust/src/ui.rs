@@ -111,32 +111,11 @@ async fn run_sql(bridge: Arc<QueryBridge>, sql: String) -> Response {
     }
 }
 
-#[derive(Deserialize, Default)]
-struct StorageParams {
-    catalog_name: Option<String>,
-    endpoint: Option<String>,
-    region: Option<String>,
-    access_key_id: Option<String>,
-    secret_access_key: Option<String>,
-}
-
-impl StorageParams {
-    fn append_to(&self, args: &mut Vec<String>) -> Result<(), String> {
-        append_named_opt(args, "catalog_name", &self.catalog_name)?;
-        append_named_opt(args, "endpoint", &self.endpoint)?;
-        append_named_opt(args, "region", &self.region)?;
-        append_named_opt(args, "access_key_id", &self.access_key_id)?;
-        append_named_opt(args, "secret_access_key", &self.secret_access_key)?;
-        Ok(())
-    }
-}
-
 #[derive(Deserialize)]
 struct PathQuery {
     path: String,
     limit: Option<i64>,
-    #[serde(flatten)]
-    storage: StorageParams,
+    catalog_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -149,8 +128,7 @@ struct PopulateRequest {
     root_path: String,
     target_dir: Option<String>,
     concurrency: Option<i64>,
-    #[serde(flatten)]
-    storage: StorageParams,
+    catalog_name: Option<String>,
 }
 
 async fn health() -> impl IntoResponse {
@@ -181,26 +159,26 @@ async fn run_table_fn(
     fn_name: &str,
     first_arg: &str,
     mut extra_args: Vec<String>,
-    storage: &StorageParams,
+    catalog_name: &Option<String>,
 ) -> Response {
     let mut args = match quote_sql(first_arg) {
         Ok(p) => vec![p],
         Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
     };
     args.append(&mut extra_args);
-    if let Err(e) = storage.append_to(&mut args) {
+    if let Err(e) = append_named_opt(&mut args, "catalog_name", catalog_name) {
         return error_response(StatusCode::BAD_REQUEST, e);
     }
     run_sql(bridge, format!("SELECT * FROM {fn_name}({})", args.join(", "))).await
 }
 
 async fn api_stat(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<PathQuery>) -> Response {
-    run_table_fn(bridge, "fs_stat", &q.path, Vec::new(), &q.storage).await
+    run_table_fn(bridge, "fs_stat", &q.path, Vec::new(), &q.catalog_name).await
 }
 
 async fn api_entries(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<PathQuery>) -> Response {
     let extra = q.limit.map(|l| format!("limit := {l}")).into_iter().collect();
-    run_table_fn(bridge, "fs_list", &q.path, extra, &q.storage).await
+    run_table_fn(bridge, "fs_list", &q.path, extra, &q.catalog_name).await
 }
 
 async fn api_populate(State(bridge): State<Arc<QueryBridge>>, Json(req): Json<PopulateRequest>) -> Response {
@@ -211,7 +189,7 @@ async fn api_populate(State(bridge): State<Arc<QueryBridge>>, Json(req): Json<Po
     if let Some(concurrency) = req.concurrency {
         extra.push(format!("concurrency := {concurrency}"));
     }
-    run_table_fn(bridge, "fs_populate_cache", &req.root_path, extra, &req.storage).await
+    run_table_fn(bridge, "fs_populate_cache", &req.root_path, extra, &req.catalog_name).await
 }
 
 async fn api_roots(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<RootsQuery>) -> Response {

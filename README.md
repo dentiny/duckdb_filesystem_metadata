@@ -51,7 +51,33 @@ SELECT * FROM fs_metadata_init();
 SELECT * FROM fs_metadata_schema_version();
 ```
 
-### 2. Populate the directory metadata cache
+### 2. Configure object storage backends via `CREATE SECRET` (optional)
+
+For local POSIX directories, no secret is needed. For `s3://` or `oci://` backends, configure credentials and endpoints using standard DuckDB [`CREATE SECRET`](https://duckdb.org/docs/stable/sql/statements/create_secret.html) — `fs_populate_cache`, `fs_stat`, `fs_list`, and the embedded Web UI all resolve the best matching secret automatically by URI scope:
+
+```sql
+-- Standard S3 (or S3-compatible MinIO / R2) via DuckDB's s3 secret type
+CREATE SECRET my_s3 (
+    TYPE s3,
+    KEY_ID '...',
+    SECRET '...',
+    REGION 'us-east-1',
+    ENDPOINT 's3.us-east-1.amazonaws.com',
+    SCOPE 's3://training-lake'
+);
+
+-- OCI Object Storage (S3-compatible) via the extension's oci secret type
+CREATE SECRET my_oci (
+    TYPE oci,
+    KEY_ID '...',
+    SECRET '...',
+    REGION 'us-ashburn-1',
+    ENDPOINT '<namespace>.compat.objectstorage.us-ashburn-1.oraclecloud.com',
+    SCOPE 'oci://training-lake'
+);
+```
+
+### 3. Populate the directory metadata cache
 
 #### Full scan (local directory or S3 / OCI bucket prefix)
 
@@ -59,15 +85,8 @@ SELECT * FROM fs_metadata_schema_version();
 -- Local directory (automatically initializes schema if needed)
 SELECT * FROM fs_populate_cache('/mnt/ml-storage/datasets');
 
--- S3 / OCI object storage (credentials can also come from AWS_* env vars)
-SELECT * FROM fs_populate_cache(
-    's3://training-lake/raw-events',
-    endpoint := 'https://s3.us-east-1.amazonaws.com',
-    region := 'us-east-1',
-    access_key_id := '...',
-    secret_access_key := '...',
-    concurrency := 32
-);
+-- Object storage prefix (credentials & endpoint resolved from CREATE SECRET)
+SELECT * FROM fs_populate_cache('s3://training-lake/raw-events', concurrency := 32);
 ```
 
 #### Incremental single-subtree refresh
@@ -81,7 +100,7 @@ SELECT * FROM fs_populate_cache(
 );
 ```
 
-### 3. Query metadata with SQL
+### 4. Query metadata with SQL
 
 ```sql
 -- Stat a file (live) or directory (cache-only lookup)
@@ -110,7 +129,7 @@ WHERE stats.file_count >= 100000 AND stats.size_p50 < 65536
 ORDER BY stats.file_count DESC;
 ```
 
-### 4. Browse interactively with the embedded Web UI
+### 5. Browse interactively with the embedded Web UI
 
 Start the built-in HTTP server directly from DuckDB. By default, `fs_ui_start()` binds to `127.0.0.1` on an **OS-assigned available free port** and returns the clickable `url`:
 
@@ -132,7 +151,7 @@ SELECT * FROM fs_ui_stop();
 ```
 
 #### Locations & Cached Roots
-Enter any local path or `s3://` / `oci://` URI (with optional credentials in the **Storage Config** drawer) or jump directly into any directory already cached in DuckDB:
+Enter any local path or `s3://` / `oci://` URI (credentials are automatically resolved from DuckDB `CREATE SECRET`) or jump directly into any directory already cached in DuckDB:
 
 ![Locations and Cached Roots](docs/images/ui-locations.png)
 
@@ -154,9 +173,9 @@ Click any cached directory's file-count pill to inspect its recursive summary, *
 | --- | --- | --- |
 | `fs_metadata_init()` | Creates or migrates `_fs_metadata.dir_metadata` via `duck_schema`. | `catalog_name` |
 | `fs_metadata_schema_version()` | Returns current and target metadata schema version. | `catalog_name` |
-| `fs_populate_cache(root_path)` | Scans `root_path` (full mode) or `target_dir` + ancestors (subtree mode) into `_fs_metadata.dir_metadata`. | `target_dir`, `concurrency`, `catalog_name`, `endpoint`, `region`, `access_key_id`, `secret_access_key` |
-| `fs_stat(path)` | Live stat for files/objects; cache-only recursive stats lookup for directories. | `catalog_name`, `endpoint`, `region`, `access_key_id`, `secret_access_key` |
-| `fs_list(dir_path)` | Lists immediate children and joins subdirectories with cached stats (chunked ART point lookups). | `limit`, `catalog_name`, `endpoint`, `region`, `access_key_id`, `secret_access_key` |
+| `fs_populate_cache(root_path)` | Scans `root_path` (full mode) or `target_dir` + ancestors (subtree mode) into `_fs_metadata.dir_metadata`. | `target_dir`, `concurrency`, `catalog_name` |
+| `fs_stat(path)` | Live stat for files/objects; cache-only recursive stats lookup for directories. | `catalog_name` |
+| `fs_list(dir_path)` | Lists immediate children and joins subdirectories with cached stats (chunked ART point lookups). | `limit`, `catalog_name` |
 | `fs_ui_start()` | Starts the embedded Web UI server (defaults to `127.0.0.1` + OS-assigned free port). | `host`, `port` |
 | `fs_ui_status()` | Returns whether the UI server is running along with its bound host, port, and URL. | — |
 | `fs_ui_stop()` | Gracefully stops the embedded UI server. | — |

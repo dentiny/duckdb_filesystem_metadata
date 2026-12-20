@@ -27,27 +27,18 @@ function formatDate(ts) {
   return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
 }
 
-const CONFIG_FIELDS = [
-  ['cfg-catalog', 'catalog_name'],
-  ['cfg-endpoint', 'endpoint'],
-  ['cfg-region', 'region'],
-  ['cfg-access-key', 'access_key_id'],
-  ['cfg-secret-key', 'secret_access_key'],
-];
-
-function getStorageParams() {
-  return Object.fromEntries(CONFIG_FIELDS.map(([id, key]) => [key, $(id).value.trim()]));
+function getCatalogParams() {
+  const catalog_name = $('cfg-catalog').value.trim();
+  return catalog_name ? { catalog_name } : {};
 }
 
 function saveConfig() {
-  sessionStorage.setItem('fs_meta_cfg', JSON.stringify(getStorageParams()));
+  sessionStorage.setItem('fs_meta_catalog', $('cfg-catalog').value.trim());
 }
 
 function loadConfig() {
   try {
-    const cfg = JSON.parse(sessionStorage.getItem('fs_meta_cfg') || 'null');
-    if (!cfg) return;
-    for (const [id, key] of CONFIG_FIELDS) $(id).value = cfg[key] || '';
+    $('cfg-catalog').value = sessionStorage.getItem('fs_meta_catalog') || '';
   } catch { /* ignore */ }
 }
 
@@ -68,7 +59,7 @@ function makeIconLabel(iconHtml, text) {
 
 function buildQuery(extra) {
   const params = new URLSearchParams();
-  for (const [k, v] of Object.entries({ ...getStorageParams(), ...extra })) {
+  for (const [k, v] of Object.entries({ ...getCatalogParams(), ...extra })) {
     if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
   }
   return params.toString();
@@ -366,7 +357,7 @@ async function populateCache(rootPath, targetDir = null) {
   renderEntries();
 
   try {
-    const body = { ...getStorageParams(), root_path: rootPath };
+    const body = { ...getCatalogParams(), root_path: rootPath };
     if (targetDir) body.target_dir = targetDir;
     const rows = await apiJson('/api/populate', {
       method: 'POST',
@@ -433,7 +424,7 @@ function showHome() {
 
 // Wire events
 loadConfig();
-for (const [id] of CONFIG_FIELDS) $(id).addEventListener('change', saveConfig);
+$('cfg-catalog').addEventListener('change', saveConfig);
 
 $('btn-home').onclick = showHome;
 $('btn-settings').onclick = () => {
