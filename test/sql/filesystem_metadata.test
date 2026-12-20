@@ -3,6 +3,7 @@
 # group: [sql]
 
 require filesystem_metadata
+
 require duck_schema
 
 # Initialize metadata schema via duck_schema
