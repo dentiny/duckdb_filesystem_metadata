@@ -1,0 +1,63 @@
+# name: test/sql/stat_and_list.test
+# description: test fs_stat (live file stat, cache-only dir stat) and fs_list
+# group: [sql]
+
+require filesystem_metadata
+require duck_schema
+
+statement ok
+CALL fs_metadata_init();
+
+# Live stat on an existing local file
+query III
+SELECT kind, is_cached, size_bytes > 0
+FROM fs_stat('CMakeLists.txt');
+----
+file	false	true
+
+# Directory stat without cache entry returns is_cached = false and NULL stats
+query IIII
+SELECT kind, is_cached, size_bytes, file_count
+FROM fs_stat('src');
+----
+directory	false	NULL	NULL
+
+# Seed a cached directory entry and verify fs_stat reads from DuckDB cache
+statement ok
+INSERT INTO _fs_metadata.dir_metadata (path, stats, listing, recursive_size_sketch, scan_id)
+VALUES (
+    'src',
+    {
+        'size_bytes': 12345::UBIGINT,
+        'file_count': 7::UBIGINT,
+        'mtime_sec': 1700000000::BIGINT,
+        'mtime_nsec': 0::BIGINT,
+        'created_at_sec': 1690000000::BIGINT,
+        'oldest_file_mtime_sec': 1695000000::BIGINT,
+        'latest_file_mtime_sec': 1700000000::BIGINT,
+        'size_p50': 1024::UBIGINT,
+        'size_p75': 2048::UBIGINT,
+        'size_p90': 4096::UBIGINT,
+        'size_p99': 8192::UBIGINT,
+        'size_p100': 8192::UBIGINT
+    },
+    NULL,
+    NULL,
+    1::BIGINT
+);
+
+query IIIIII
+SELECT kind, is_cached, size_bytes, file_count, size_p50, size_p100
+FROM fs_stat('src');
+----
+directory	true	12345	7	1024	8192
+
+# fs_list returns live file stats and joins cached directory stats
+query IIIII
+SELECT name, kind, is_cached, size_bytes > 0, file_count
+FROM fs_list('.')
+WHERE name IN ('CMakeLists.txt', 'src')
+ORDER BY name;
+----
+CMakeLists.txt	file	false	true	NULL
+src	directory	true	true	7
