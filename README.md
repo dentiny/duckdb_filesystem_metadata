@@ -160,14 +160,3 @@ Click any cached directory's file-count pill to inspect its recursive summary, *
 | `fs_ui_start()` | Starts the embedded Web UI server (defaults to `127.0.0.1` + OS-assigned free port). | `host`, `port` |
 | `fs_ui_status()` | Returns whether the UI server is running along with its bound host, port, and URL. | — |
 | `fs_ui_stop()` | Gracefully stops the embedded UI server. | — |
-
----
-
-## Building & Testing
-
-Requires CMake, a C++17 compiler, and a Rust toolchain (`cargo`):
-
-```sh
-make          # Build DuckDB shell + filesystem_metadata extension
-make test     # Run SQL tests in test/sql/
-```
