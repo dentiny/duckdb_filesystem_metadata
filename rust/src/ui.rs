@@ -141,8 +141,23 @@ async fn health() -> impl IntoResponse {
     Json(json!({ "status": "ok" }))
 }
 
+const INDEX_HTML: &str = include_str!("../../ui/index.html");
+const STYLES_CSS: &str = include_str!("../../ui/styles.css");
+const APP_JS: &str = include_str!("../../ui/app.js");
+
 async fn index() -> impl IntoResponse {
-    Html("<!doctype html><html><head><title>Filesystem Metadata UI</title></head><body><h1>Filesystem Metadata API</h1></body></html>")
+    Html(INDEX_HTML)
+}
+
+async fn styles_css() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, HeaderValue::from_static("text/css; charset=utf-8"))], STYLES_CSS)
+}
+
+async fn app_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, HeaderValue::from_static("application/javascript; charset=utf-8"))],
+        APP_JS,
+    )
 }
 
 async fn api_stat(State(bridge): State<Arc<QueryBridge>>, Query(q): Query<PathQuery>) -> Response {
@@ -243,6 +258,8 @@ pub fn start(
 
     let app = Router::new()
         .route("/", get(index))
+        .route("/styles.css", get(styles_css))
+        .route("/app.js", get(app_js))
         .route("/api/health", get(health))
         .route("/api/roots", get(api_roots))
         .route("/api/stat", get(api_stat))
