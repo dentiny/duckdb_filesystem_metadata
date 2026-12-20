@@ -1,20 +1,44 @@
 #include "storage_config.hpp"
 
+#include "duckdb/common/exception.hpp"
+#include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
 
 namespace {
 
-string ExtractOptionalStringParam(const named_argument_map_t &named_parameters, const char *name) {
+struct SingleRowGlobalState : public GlobalTableFunctionState {
+	bool done = false;
+};
+
+} // namespace
+
+string ExtractOptionalStringParam(const named_argument_map_t &named_parameters, const char *name,
+                                  const string &default_val) {
 	auto it = named_parameters.find(name);
 	if (it == named_parameters.end() || it->second.IsNull()) {
-		return "";
+		return default_val;
 	}
 	return it->second.GetValue<string>();
 }
 
-} // namespace
+int64_t ExtractOptionalIntParam(const named_argument_map_t &named_parameters, const char *name, int64_t default_val,
+                                int64_t min_val, int64_t max_val) {
+	auto it = named_parameters.find(name);
+	if (it == named_parameters.end() || it->second.IsNull()) {
+		return default_val;
+	}
+	const int64_t val = it->second.GetValue<int64_t>();
+	if (val < min_val || val > max_val) {
+		if (max_val == std::numeric_limits<int64_t>::max() && min_val == 0) {
+			throw InvalidInputException("%s must be non-negative", name);
+		}
+		throw InvalidInputException("%s must be between %lld and %lld", name, static_cast<long long>(min_val),
+		                            static_cast<long long>(max_val));
+	}
+	return val;
+}
 
 FsMetaStorageConfig StorageConfigParams::ToFFI() const {
 	FsMetaStorageConfig cfg;
@@ -41,6 +65,20 @@ void AddStorageNamedParams(TableFunction &fn) {
 	fn.named_parameters["region"] = LogicalType::VARCHAR;
 	fn.named_parameters["access_key_id"] = LogicalType::VARCHAR;
 	fn.named_parameters["secret_access_key"] = LogicalType::VARCHAR;
+}
+
+unique_ptr<GlobalTableFunctionState> InitSingleRowState(ClientContext &context, TableFunctionInitInput &input) {
+	return make_uniq<SingleRowGlobalState>();
+}
+
+bool ConsumeSingleRow(TableFunctionInput &data_p, DataChunk &output) {
+	auto &gstate = data_p.global_state->Cast<SingleRowGlobalState>();
+	if (gstate.done) {
+		output.SetCardinality(0);
+		return false;
+	}
+	gstate.done = true;
+	return true;
 }
 
 } // namespace duckdb

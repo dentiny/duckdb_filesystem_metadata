@@ -9,7 +9,9 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/query_result.hpp"
+#include "ffi_guard.hpp"
 #include "fs_metadata_ffi.h"
+#include "storage_config.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -22,7 +24,7 @@ namespace {
 
 constexpr const char *DEFAULT_UI_HOST = "127.0.0.1";
 // Port 0 lets the OS assign an available ephemeral port.
-constexpr uint16_t DEFAULT_UI_PORT = 0;
+constexpr int64_t DEFAULT_UI_PORT = 0;
 
 struct UiDatabaseHolder {
 	std::mutex mu;
@@ -54,27 +56,13 @@ string EscapeJsonString(const string &s) {
 	out.push_back('"');
 	for (unsigned char c : s) {
 		switch (c) {
-		case '"':
-			out.append("\\\"");
-			break;
-		case '\\':
-			out.append("\\\\");
-			break;
-		case '\b':
-			out.append("\\b");
-			break;
-		case '\f':
-			out.append("\\f");
-			break;
-		case '\n':
-			out.append("\\n");
-			break;
-		case '\r':
-			out.append("\\r");
-			break;
-		case '\t':
-			out.append("\\t");
-			break;
+		case '"': out.append("\\\""); break;
+		case '\\': out.append("\\\\"); break;
+		case '\b': out.append("\\b"); break;
+		case '\f': out.append("\\f"); break;
+		case '\n': out.append("\\n"); break;
+		case '\r': out.append("\\r"); break;
+		case '\t': out.append("\\t"); break;
 		default:
 			if (c < 0x20) {
 				out.append(StringUtil::Format("\\u%04x", static_cast<unsigned int>(c)));
@@ -158,24 +146,9 @@ char *UiQueryCallback(const char *sql, void * /*user_data*/, char **out_error) {
 	}
 }
 
-struct UiStatusGuard {
-	FsMetaUiStatus status;
-	explicit UiStatusGuard(FsMetaUiStatus s) : status(s) {
-	}
-	~UiStatusGuard() {
-		fs_meta_free_ui_status(&status);
-	}
-	UiStatusGuard(const UiStatusGuard &) = delete;
-	UiStatusGuard &operator=(const UiStatusGuard &) = delete;
-};
-
 struct UiStartBindData : public TableFunctionData {
 	string host = DEFAULT_UI_HOST;
-	uint16_t port = DEFAULT_UI_PORT;
-};
-
-struct SingleRowState : public GlobalTableFunctionState {
-	bool done = false;
+	uint16_t port = static_cast<uint16_t>(DEFAULT_UI_PORT);
 };
 
 void SetUiStatusSchema(vector<string> &names, vector<LogicalType> &return_types) {
@@ -191,37 +164,20 @@ void WriteUiStatusRow(DataChunk &output, const FsMetaUiStatus &status) {
 	output.SetCardinality(1);
 }
 
-unique_ptr<GlobalTableFunctionState> SingleRowInit(ClientContext &context, TableFunctionInitInput &input) {
-	return make_uniq<SingleRowState>();
-}
-
 unique_ptr<FunctionData> UiStartBind(ClientContext &context, TableFunctionBindInput &input,
                                      vector<LogicalType> &return_types, vector<string> &names) {
 	auto bind_data = make_uniq<UiStartBindData>();
-	auto host_it = input.named_parameters.find("host");
-	if (host_it != input.named_parameters.end() && !host_it->second.IsNull()) {
-		bind_data->host = host_it->second.GetValue<string>();
-	}
-	auto port_it = input.named_parameters.find("port");
-	if (port_it != input.named_parameters.end() && !port_it->second.IsNull()) {
-		auto p = port_it->second.GetValue<int64_t>();
-		if (p < 0 || p > 65535) {
-			throw InvalidInputException("port must be between 0 and 65535");
-		}
-		bind_data->port = static_cast<uint16_t>(p);
-	}
+	bind_data->host = ExtractOptionalStringParam(input.named_parameters, "host", DEFAULT_UI_HOST);
+	bind_data->port = static_cast<uint16_t>(
+	    ExtractOptionalIntParam(input.named_parameters, "port", DEFAULT_UI_PORT, 0, 65535));
 	SetUiStatusSchema(names, return_types);
 	return std::move(bind_data);
 }
 
 void UiStartExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<SingleRowState>();
-	if (gstate.done) {
-		output.SetCardinality(0);
+	if (!ConsumeSingleRow(data_p, output)) {
 		return;
 	}
-	gstate.done = true;
-
 	const auto &bind_data = data_p.bind_data->Cast<UiStartBindData>();
 	std::weak_ptr<DatabaseInstance> prev_db;
 	{
@@ -231,15 +187,15 @@ void UiStartExecute(ClientContext &context, TableFunctionInput &data_p, DataChun
 		holder.db = context.db;
 	}
 
-	UiStatusGuard guard(
-	    fs_meta_ui_start(bind_data.host.c_str(), bind_data.port, UiQueryCallback, FreeCString, nullptr));
-	if (guard.status.error_message != nullptr) {
+	FfiGuard guard(fs_meta_ui_start(bind_data.host.c_str(), bind_data.port, UiQueryCallback, FreeCString, nullptr),
+	               fs_meta_free_ui_status);
+	if (guard.res.error_message != nullptr) {
 		auto &holder = GetUiDbHolder();
 		std::lock_guard<std::mutex> lock(holder.mu);
 		holder.db = prev_db;
-		throw IOException("fs_ui_start failed: %s", guard.status.error_message);
+		throw IOException("fs_ui_start failed: %s", guard.res.error_message);
 	}
-	WriteUiStatusRow(output, guard.status);
+	WriteUiStatusRow(output, guard.res);
 }
 
 unique_ptr<FunctionData> UiNoArgBind(ClientContext &context, TableFunctionBindInput &input,
@@ -249,52 +205,44 @@ unique_ptr<FunctionData> UiNoArgBind(ClientContext &context, TableFunctionBindIn
 }
 
 void UiStopExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<SingleRowState>();
-	if (gstate.done) {
-		output.SetCardinality(0);
+	if (!ConsumeSingleRow(data_p, output)) {
 		return;
 	}
-	gstate.done = true;
-
-	UiStatusGuard guard(fs_meta_ui_stop());
+	FfiGuard guard(fs_meta_ui_stop(), fs_meta_free_ui_status);
 	{
 		auto &holder = GetUiDbHolder();
 		std::lock_guard<std::mutex> lock(holder.mu);
 		holder.db.reset();
 	}
-	if (guard.status.error_message != nullptr) {
-		throw IOException("fs_ui_stop failed: %s", guard.status.error_message);
+	if (guard.res.error_message != nullptr) {
+		throw IOException("fs_ui_stop failed: %s", guard.res.error_message);
 	}
-	WriteUiStatusRow(output, guard.status);
+	WriteUiStatusRow(output, guard.res);
 }
 
 void UiStatusExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &gstate = data_p.global_state->Cast<SingleRowState>();
-	if (gstate.done) {
-		output.SetCardinality(0);
+	if (!ConsumeSingleRow(data_p, output)) {
 		return;
 	}
-	gstate.done = true;
-
-	UiStatusGuard guard(fs_meta_ui_status());
-	if (guard.status.error_message != nullptr) {
-		throw IOException("fs_ui_status failed: %s", guard.status.error_message);
+	FfiGuard guard(fs_meta_ui_status(), fs_meta_free_ui_status);
+	if (guard.res.error_message != nullptr) {
+		throw IOException("fs_ui_status failed: %s", guard.res.error_message);
 	}
-	WriteUiStatusRow(output, guard.status);
+	WriteUiStatusRow(output, guard.res);
 }
 
 } // namespace
 
 void RegisterUiFunctions(ExtensionLoader &loader) {
-	TableFunction start_fn("fs_ui_start", {}, UiStartExecute, UiStartBind, SingleRowInit);
+	TableFunction start_fn("fs_ui_start", {}, UiStartExecute, UiStartBind, InitSingleRowState);
 	start_fn.named_parameters["host"] = LogicalType::VARCHAR;
 	start_fn.named_parameters["port"] = LogicalType::BIGINT;
 	loader.RegisterFunction(start_fn);
 
-	TableFunction stop_fn("fs_ui_stop", {}, UiStopExecute, UiNoArgBind, SingleRowInit);
+	TableFunction stop_fn("fs_ui_stop", {}, UiStopExecute, UiNoArgBind, InitSingleRowState);
 	loader.RegisterFunction(stop_fn);
 
-	TableFunction status_fn("fs_ui_status", {}, UiStatusExecute, UiNoArgBind, SingleRowInit);
+	TableFunction status_fn("fs_ui_status", {}, UiStatusExecute, UiNoArgBind, InitSingleRowState);
 	loader.RegisterFunction(status_fn);
 }
 

@@ -30,55 +30,57 @@ bool MetadataTableExists(Connection &conn, const string &catalog_name) {
 	return chunk && chunk->size() > 0;
 }
 
-FsMetaDirStats ExtractStatsRow(DataChunk &chunk, idx_t row) {
-	FsMetaDirStats stats {};
-	stats.size_bytes = chunk.GetValue(1, row).GetValue<uint64_t>();
-	stats.file_count = chunk.GetValue(2, row).GetValue<uint64_t>();
+} // namespace
 
-	auto mtime_sec = chunk.GetValue(3, row);
-	auto mtime_nsec = chunk.GetValue(4, row);
+FsMetaDirStats ExtractDirStatsFromChunk(DataChunk &chunk, idx_t row, idx_t col_offset, bool with_percentiles) {
+	FsMetaDirStats stats {};
+	stats.size_bytes = chunk.GetValue(col_offset + 0, row).GetValue<uint64_t>();
+	stats.file_count = chunk.GetValue(col_offset + 1, row).GetValue<uint64_t>();
+
+	auto mtime_sec = chunk.GetValue(col_offset + 2, row);
+	auto mtime_nsec = chunk.GetValue(col_offset + 3, row);
 	if (!mtime_sec.IsNull()) {
 		stats.has_mtime = true;
 		stats.mtime_sec = mtime_sec.GetValue<int64_t>();
 		stats.mtime_nsec = mtime_nsec.IsNull() ? 0 : mtime_nsec.GetValue<int64_t>();
 	}
 
-	auto created_at = chunk.GetValue(5, row);
+	auto created_at = chunk.GetValue(col_offset + 4, row);
 	if (!created_at.IsNull()) {
 		stats.has_created_at = true;
 		stats.created_at_sec = created_at.GetValue<int64_t>();
 	}
 
-	auto oldest = chunk.GetValue(6, row);
+	auto oldest = chunk.GetValue(col_offset + 5, row);
 	if (!oldest.IsNull()) {
 		stats.has_oldest_file_mtime = true;
 		stats.oldest_file_mtime_sec = oldest.GetValue<int64_t>();
 	}
 
-	auto latest = chunk.GetValue(7, row);
+	auto latest = chunk.GetValue(col_offset + 6, row);
 	if (!latest.IsNull()) {
 		stats.has_latest_file_mtime = true;
 		stats.latest_file_mtime_sec = latest.GetValue<int64_t>();
 	}
 
-	auto p50 = chunk.GetValue(8, row);
-	auto p75 = chunk.GetValue(9, row);
-	auto p90 = chunk.GetValue(10, row);
-	auto p99 = chunk.GetValue(11, row);
-	auto p100 = chunk.GetValue(12, row);
-	if (!p50.IsNull() && !p75.IsNull() && !p90.IsNull() && !p99.IsNull() && !p100.IsNull()) {
-		stats.has_percentiles = true;
-		stats.size_p50 = p50.GetValue<uint64_t>();
-		stats.size_p75 = p75.GetValue<uint64_t>();
-		stats.size_p90 = p90.GetValue<uint64_t>();
-		stats.size_p99 = p99.GetValue<uint64_t>();
-		stats.size_p100 = p100.GetValue<uint64_t>();
+	if (with_percentiles) {
+		auto p50 = chunk.GetValue(col_offset + 7, row);
+		auto p75 = chunk.GetValue(col_offset + 8, row);
+		auto p90 = chunk.GetValue(col_offset + 9, row);
+		auto p99 = chunk.GetValue(col_offset + 10, row);
+		auto p100 = chunk.GetValue(col_offset + 11, row);
+		if (!p50.IsNull() && !p75.IsNull() && !p90.IsNull() && !p99.IsNull() && !p100.IsNull()) {
+			stats.has_percentiles = true;
+			stats.size_p50 = p50.GetValue<uint64_t>();
+			stats.size_p75 = p75.GetValue<uint64_t>();
+			stats.size_p90 = p90.GetValue<uint64_t>();
+			stats.size_p99 = p99.GetValue<uint64_t>();
+			stats.size_p100 = p100.GetValue<uint64_t>();
+		}
 	}
 
 	return stats;
 }
-
-} // namespace
 
 unordered_map<string, FsMetaDirStats> LookupCachedDirStats(ClientContext &context, const string &catalog_name,
                                                            const vector<string> &paths) {
@@ -118,7 +120,7 @@ unordered_map<string, FsMetaDirStats> LookupCachedDirStats(ClientContext &contex
 		while (auto chunk = res->Fetch()) {
 			for (idx_t r = 0; r < chunk->size(); r++) {
 				auto key = chunk->GetValue(0, r).GetValue<string>();
-				out.emplace(std::move(key), ExtractStatsRow(*chunk, r));
+				out.emplace(std::move(key), ExtractDirStatsFromChunk(*chunk, r, 1, true));
 			}
 		}
 	}

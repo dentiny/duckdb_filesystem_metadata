@@ -1,33 +1,76 @@
 # name: test/sql/filesystem_metadata.test
-# description: test filesystem_metadata schema management via duck_schema
+# description: test filesystem_metadata schema management, stat, list, and cache population
 # group: [sql]
 
 require filesystem_metadata
 
 require duck_schema
 
-# Initialize metadata schema via duck_schema
+# Schema init, idempotency, and version check
 query IIIIIII
 SELECT catalog_name, schema_name, table_name, previous_version, current_version, target_version, migrations_applied
 FROM fs_metadata_init();
 ----
 memory	_fs_metadata	dir_metadata	0	1	1	1
 
-# Re-running initialization is idempotent
-query IIIIIII
-SELECT catalog_name, schema_name, table_name, previous_version, current_version, target_version, migrations_applied
-FROM fs_metadata_init();
+query II
+SELECT migrations_applied, current_version FROM fs_metadata_init();
 ----
-memory	_fs_metadata	dir_metadata	1	1	1	0
+0	1
 
-# Verify schema version and table existence
-query IIIIII
-SELECT catalog_name, schema_name, table_name, current_version, target_version, up_to_date
-FROM fs_metadata_schema_version();
+query II
+SELECT current_version, up_to_date FROM fs_metadata_schema_version();
 ----
-memory	_fs_metadata	dir_metadata	1	1	true
+1	true
 
-query I
-SELECT COUNT(*) FROM _fs_metadata.dir_metadata;
+# Live file stat and uncached directory stat
+query III
+SELECT kind, is_cached, size_bytes > 0 FROM fs_stat('CMakeLists.txt');
 ----
-0
+file	false	true
+
+query IIII
+SELECT kind, is_cached, size_bytes, file_count FROM fs_stat('src');
+----
+directory	false	NULL	NULL
+
+# Full cache population, cached fs_stat, and fs_list
+query IIIII
+SELECT root_path, mode, dirs_scanned >= 2, files_scanned > 0, total_bytes > 0
+FROM fs_populate_cache('src');
+----
+src	full	true	true	true
+
+query IIIII
+SELECT kind, is_cached, size_bytes > 0, file_count > 0, size_p50 <= size_p100
+FROM fs_stat('src');
+----
+directory	true	true	true	true
+
+query IIIII
+SELECT name, kind, is_cached, size_bytes > 0, file_count > 0
+FROM fs_list('src')
+WHERE name IN ('include', 'stat_functions.cpp')
+ORDER BY name;
+----
+include	directory	true	true	true
+stat_functions.cpp	file	false	true	NULL
+
+# Subtree cache population recomputes parent stats to match full scan
+statement ok
+CREATE TEMP TABLE baseline AS
+SELECT stats.size_bytes AS sz, stats.file_count AS cnt, stats.size_p100 AS p100
+FROM _fs_metadata.dir_metadata WHERE path = 'src';
+
+query III
+SELECT root_path, mode, dirs_scanned
+FROM fs_populate_cache('src', target_dir := 'src/include');
+----
+src	subtree	1
+
+query III
+SELECT m.stats.size_bytes = b.sz, m.stats.file_count = b.cnt, m.stats.size_p100 = b.p100
+FROM _fs_metadata.dir_metadata m, baseline b
+WHERE m.path = 'src';
+----
+true	true	true

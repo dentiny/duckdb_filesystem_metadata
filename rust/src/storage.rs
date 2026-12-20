@@ -5,7 +5,7 @@ use std::path::Path;
 use futures::TryStreamExt;
 use opendal::{EntryMode, ErrorKind, Operator, services::S3};
 
-use crate::util::{config_or_env, normalize_local, object_uri, to_epoch};
+use crate::util::{config_or_env, join_local, normalize_local, object_uri, to_epoch};
 
 #[derive(Default)]
 pub struct StorageConfig {
@@ -176,11 +176,7 @@ pub async fn list_dir(
                 let item = item.map_err(|e| format!("failed reading '{dir}': {e}"))?;
                 let Ok(meta) = item.metadata() else { continue };
                 let name = item.file_name().to_string_lossy().into_owned();
-                let path = match dir.as_str() {
-                    "/" => format!("/{name}"),
-                    "." => name.clone(),
-                    _ => format!("{dir}/{name}"),
-                };
+                let path = join_local(&dir, &name);
                 entries.push(entry_from_fs_meta(Some(name), path, &meta));
             }
             entries.sort_by(|a, b| a.name.cmp(&b.name));

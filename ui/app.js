@@ -27,32 +27,43 @@ function formatDate(ts) {
   return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
 }
 
+const CONFIG_FIELDS = [
+  ['cfg-catalog', 'catalog_name'],
+  ['cfg-endpoint', 'endpoint'],
+  ['cfg-region', 'region'],
+  ['cfg-access-key', 'access_key_id'],
+  ['cfg-secret-key', 'secret_access_key'],
+];
+
 function getStorageParams() {
-  return {
-    catalog_name: $('cfg-catalog').value.trim(),
-    endpoint: $('cfg-endpoint').value.trim(),
-    region: $('cfg-region').value.trim(),
-    access_key_id: $('cfg-access-key').value.trim(),
-    secret_access_key: $('cfg-secret-key').value.trim(),
-  };
+  return Object.fromEntries(CONFIG_FIELDS.map(([id, key]) => [key, $(id).value.trim()]));
 }
 
 function saveConfig() {
-  const cfg = getStorageParams();
-  sessionStorage.setItem('fs_meta_cfg', JSON.stringify(cfg));
+  sessionStorage.setItem('fs_meta_cfg', JSON.stringify(getStorageParams()));
 }
 
 function loadConfig() {
   try {
-    const raw = sessionStorage.getItem('fs_meta_cfg');
-    if (!raw) return;
-    const cfg = JSON.parse(raw);
-    $('cfg-catalog').value = cfg.catalog_name || '';
-    $('cfg-endpoint').value = cfg.endpoint || '';
-    $('cfg-region').value = cfg.region || '';
-    $('cfg-access-key').value = cfg.access_key_id || '';
-    $('cfg-secret-key').value = cfg.secret_access_key || '';
+    const cfg = JSON.parse(sessionStorage.getItem('fs_meta_cfg') || 'null');
+    if (!cfg) return;
+    for (const [id, key] of CONFIG_FIELDS) $(id).value = cfg[key] || '';
   } catch { /* ignore */ }
+}
+
+function makeTd(content) {
+  const cell = document.createElement('td');
+  if (typeof content === 'string') cell.textContent = content;
+  else if (content) cell.appendChild(content);
+  return cell;
+}
+
+function makeIconLabel(iconHtml, text) {
+  const span = document.createElement('span');
+  span.className = 'entry-name';
+  span.innerHTML = iconHtml;
+  span.appendChild(document.createTextNode(text));
+  return span;
 }
 
 function buildQuery(extra) {
@@ -238,26 +249,7 @@ function renderEntries() {
     tr.className = 'entry-row';
     if (isDir) tr.onclick = () => openPath(entry.path);
 
-    const nameTd = document.createElement('td');
-    const nameSpan = document.createElement('span');
-    nameSpan.className = 'entry-name';
-    nameSpan.innerHTML = isDir ? DIR_ICON : FILE_ICON;
-    nameSpan.appendChild(document.createTextNode(entry.name));
-    nameTd.appendChild(nameSpan);
-
-    const typeTd = document.createElement('td');
-    typeTd.textContent = isDir ? 'Directory' : 'File';
-
-    const sizeTd = document.createElement('td');
-    sizeTd.textContent = formatSize(entry.size_bytes);
-
-    const createdTd = document.createElement('td');
-    createdTd.textContent = formatDate(entry.created_at);
-
-    const modifiedTd = document.createElement('td');
-    modifiedTd.textContent = formatDate(entry.modified_at);
-
-    const attrTd = document.createElement('td');
+    let attrContent = isDir ? 'Not cached' : '—';
     if (isDir && entry.is_cached) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -268,12 +260,10 @@ function renderEntries() {
         e.stopPropagation();
         showModal(entry);
       };
-      attrTd.appendChild(btn);
-    } else {
-      attrTd.textContent = isDir ? 'Not cached' : '—';
+      attrContent = btn;
     }
 
-    const actionTd = document.createElement('td');
+    let actionContent = null;
     if (isDir) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -285,10 +275,18 @@ function renderEntries() {
         const root = isUnderRoot(state.currentRoot, entry.path) ? state.currentRoot : state.currentPath;
         populateCache(root, entry.path);
       };
-      actionTd.appendChild(btn);
+      actionContent = btn;
     }
 
-    tr.append(nameTd, typeTd, sizeTd, createdTd, modifiedTd, attrTd, actionTd);
+    tr.append(
+      makeTd(makeIconLabel(isDir ? DIR_ICON : FILE_ICON, entry.name)),
+      makeTd(isDir ? 'Directory' : 'File'),
+      makeTd(formatSize(entry.size_bytes)),
+      makeTd(formatDate(entry.created_at)),
+      makeTd(formatDate(entry.modified_at)),
+      makeTd(attrContent),
+      makeTd(actionContent),
+    );
     tbody.appendChild(tr);
   }
 }
@@ -407,20 +405,11 @@ async function loadRoots() {
       tr.className = 'entry-row';
       tr.onclick = () => openPath(r.path, true);
 
-      const pathTd = document.createElement('td');
-      const span = document.createElement('span');
-      span.className = 'entry-name';
-      span.innerHTML = DIR_ICON;
-      span.appendChild(document.createTextNode(r.path));
-      pathTd.appendChild(span);
-
-      const sizeTd = document.createElement('td');
-      sizeTd.textContent = formatSize(r.size_bytes);
-
-      const countTd = document.createElement('td');
-      countTd.textContent = r.file_count != null ? r.file_count.toLocaleString() : '—';
-
-      tr.append(pathTd, sizeTd, countTd);
+      tr.append(
+        makeTd(makeIconLabel(DIR_ICON, r.path)),
+        makeTd(formatSize(r.size_bytes)),
+        makeTd(r.file_count != null ? r.file_count.toLocaleString() : '—'),
+      );
       tbody.appendChild(tr);
     }
   } catch (err) {
@@ -444,9 +433,7 @@ function showHome() {
 
 // Wire events
 loadConfig();
-['cfg-catalog', 'cfg-endpoint', 'cfg-region', 'cfg-access-key', 'cfg-secret-key'].forEach((id) => {
-  $(id).addEventListener('change', saveConfig);
-});
+for (const [id] of CONFIG_FIELDS) $(id).addEventListener('change', saveConfig);
 
 $('btn-home').onclick = showHome;
 $('btn-settings').onclick = () => {
