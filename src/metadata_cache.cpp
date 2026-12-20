@@ -98,19 +98,19 @@ unordered_map<string, CachedDirStats> LookupCachedDirStats(ClientContext &contex
 	std::sort(sorted.begin(), sorted.end());
 	sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
 
-	const string qualified_table = KeywordHelper::WriteQuoted(resolved_catalog, '"') + "." +
-	                               KeywordHelper::WriteQuoted(MetadataSchemaManager::SCHEMA_NAME, '"') + "." +
-	                               KeywordHelper::WriteQuoted(MetadataSchemaManager::DIR_METADATA_TABLE, '"');
+	const string qualified_table = StringUtil::Format(
+	    "%s.%s.%s", KeywordHelper::WriteQuoted(resolved_catalog, '"'),
+	    KeywordHelper::WriteQuoted(MetadataSchemaManager::SCHEMA_NAME, '"'),
+	    KeywordHelper::WriteQuoted(MetadataSchemaManager::DIR_METADATA_TABLE, '"'));
 
 	for (idx_t offset = 0; offset < sorted.size(); offset += LOOKUP_CHUNK_SIZE) {
 		const idx_t end = std::min<idx_t>(offset + LOOKUP_CHUNK_SIZE, sorted.size());
-		string in_list;
+		vector<string> quoted;
+		quoted.reserve(end - offset);
 		for (idx_t i = offset; i < end; i++) {
-			if (i > offset) {
-				in_list += ", ";
-			}
-			in_list += QuoteStringLiteral(sorted[i]);
+			quoted.push_back(QuoteStringLiteral(sorted[i]));
 		}
+		const string in_list = StringUtil::Join(quoted, ", ");
 
 		auto sql = StringUtil::Format(
 		    "SELECT path, stats.size_bytes, stats.file_count, stats.mtime_sec, stats.mtime_nsec, "
