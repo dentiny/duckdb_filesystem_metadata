@@ -1,0 +1,23 @@
+# name: test/sql/filesystem_metadata.test
+# description: test filesystem_metadata extension
+# group: [sql]
+
+# Before we load the extension, this will fail
+statement error
+SELECT filesystem_metadata('Sam');
+----
+Catalog Error: Scalar Function with name filesystem_metadata does not exist!
+
+# Require statement will ensure this test is run with this extension loaded
+require filesystem_metadata
+
+# Confirm the extension works
+query I
+SELECT filesystem_metadata('Sam');
+----
+...........🦆 Sam
+
+query I
+SELECT filesystem_metadata_openssl_version('Michael') ILIKE 'FilesystemMetadata Michael, my linked OpenSSL version is OpenSSL%';
+----
+true
