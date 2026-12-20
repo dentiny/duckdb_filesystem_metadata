@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use dir_metadata::{DirMetadata, Listing};
 use storage::{EntryInfo, PathKind, StorageConfig};
-use util::{to_epoch, to_epoch_ns};
+use util::{from_epoch, to_epoch, to_epoch_ns};
 
 #[repr(C)]
 pub struct FsMetaStorageConfig {
@@ -69,6 +69,30 @@ pub struct FsMetaDirStats {
     pub size_p90: u64,
     pub size_p99: u64,
     pub size_p100: u64,
+}
+
+impl Default for FsMetaDirStats {
+    fn default() -> Self {
+        Self {
+            size_bytes: 0,
+            file_count: 0,
+            mtime_sec: 0,
+            mtime_nsec: 0,
+            has_mtime: false,
+            created_at_sec: 0,
+            has_created_at: false,
+            oldest_file_mtime_sec: 0,
+            has_oldest_file_mtime: false,
+            latest_file_mtime_sec: 0,
+            has_latest_file_mtime: false,
+            has_percentiles: false,
+            size_p50: 0,
+            size_p75: 0,
+            size_p90: 0,
+            size_p99: 0,
+            size_p100: 0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -146,6 +170,34 @@ pub struct FsMetaScanResult {
     pub dirs_scanned: u64,
     pub files_scanned: u64,
     pub total_bytes: u64,
+    pub error_message: *mut c_char,
+}
+
+#[repr(C)]
+pub struct FsMetaMergeInput {
+    pub stats: FsMetaDirStats,
+    pub size_sketch: *const u8,
+    pub size_sketch_len: usize,
+}
+
+#[repr(C)]
+pub struct FsMetaMergedStats {
+    pub stats: FsMetaDirStats,
+    pub recursive_size_sketch: *mut u8,
+    pub recursive_size_sketch_len: usize,
+    pub error_message: *mut c_char,
+}
+
+#[repr(C)]
+pub struct FsMetaDirectListingResult {
+    pub direct_files: FsMetaDirStats,
+    pub size_sketch: *mut u8,
+    pub size_sketch_len: usize,
+    pub has_dir_created_at: bool,
+    pub dir_created_at_sec: i64,
+    pub has_dir_mtime: bool,
+    pub dir_mtime_sec: i64,
+    pub dir_mtime_nsec: i64,
     pub error_message: *mut c_char,
 }
 
@@ -469,6 +521,149 @@ pub unsafe extern "C" fn fs_meta_free_scan_result(result: *mut FsMetaScanResult)
     if let Some(res) = unsafe { result.as_mut() } {
         unsafe {
             free_c_string(&mut res.normalized_root);
+            free_c_string(&mut res.error_message);
+        }
+    }
+}
+
+fn into_owned_bytes(bytes: Option<Vec<u8>>) -> (*mut u8, usize) {
+    match bytes {
+        Some(mut v) if !v.is_empty() => {
+            v.shrink_to_fit();
+            let len = v.len();
+            let ptr = v.as_mut_ptr();
+            std::mem::forget(v);
+            (ptr, len)
+        }
+        _ => (ptr::null_mut(), 0),
+    }
+}
+
+unsafe fn free_owned_bytes(ptr: &mut *mut u8, len: &mut usize) {
+    if !ptr.is_null() && *len > 0 {
+        drop(unsafe { Vec::from_raw_parts(*ptr, *len, *len) });
+        *ptr = ptr::null_mut();
+        *len = 0;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_merge_dir_stats(
+    inputs: *const FsMetaMergeInput,
+    count: usize,
+    has_dir_created_at: bool,
+    dir_created_at_sec: i64,
+    has_dir_mtime: bool,
+    dir_mtime_sec: i64,
+    dir_mtime_nsec: i64,
+) -> FsMetaMergedStats {
+    run_ffi(
+        || {
+            let mut acc = DirMetadata::default();
+            if !inputs.is_null() && count > 0 {
+                let slice = unsafe { std::slice::from_raw_parts(inputs, count) };
+                for item in slice {
+                    let s = &item.stats;
+                    let mut part = DirMetadata {
+                        total_size: s.size_bytes,
+                        file_count: s.file_count,
+                        created_at: s.has_created_at.then(|| from_epoch(s.created_at_sec, 0)).flatten(),
+                        modified_at: s.has_mtime.then(|| from_epoch(s.mtime_sec, s.mtime_nsec)).flatten(),
+                        oldest_file_modified_at: s
+                            .has_oldest_file_mtime
+                            .then(|| from_epoch(s.oldest_file_mtime_sec, 0))
+                            .flatten(),
+                        latest_file_modified_at: s
+                            .has_latest_file_mtime
+                            .then(|| from_epoch(s.latest_file_mtime_sec, 0))
+                            .flatten(),
+                        ..DirMetadata::default()
+                    };
+                    if !item.size_sketch.is_null() && item.size_sketch_len > 0 {
+                        let bytes = unsafe { std::slice::from_raw_parts(item.size_sketch, item.size_sketch_len) };
+                        part.set_size_sketch_bytes(bytes)
+                            .map_err(|e| format!("invalid KLL size sketch: {e}"))?;
+                    }
+                    acc += part;
+                }
+            }
+            if has_dir_created_at {
+                acc.created_at = from_epoch(dir_created_at_sec, 0);
+            }
+            if has_dir_mtime {
+                acc.modified_at = from_epoch(dir_mtime_sec, dir_mtime_nsec);
+            }
+            let (sketch_ptr, sketch_len) = into_owned_bytes(acc.size_sketch_bytes());
+            Ok(FsMetaMergedStats {
+                stats: to_ffi_dir_stats(&acc),
+                recursive_size_sketch: sketch_ptr,
+                recursive_size_sketch_len: sketch_len,
+                error_message: ptr::null_mut(),
+            })
+        },
+        |err| FsMetaMergedStats {
+            stats: FsMetaDirStats::default(),
+            recursive_size_sketch: ptr::null_mut(),
+            recursive_size_sketch_len: 0,
+            error_message: to_c_string(err),
+        },
+    )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_free_merged_stats(result: *mut FsMetaMergedStats) {
+    if let Some(res) = unsafe { result.as_mut() } {
+        unsafe {
+            free_owned_bytes(&mut res.recursive_size_sketch, &mut res.recursive_size_sketch_len);
+            free_c_string(&mut res.error_message);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_direct_listing(
+    dir_path: *const c_char,
+    config: *const FsMetaStorageConfig,
+) -> FsMetaDirectListingResult {
+    run_ffi(
+        || {
+            let raw_path = unsafe { opt_c_str(dir_path) }.ok_or("dir_path cannot be null or empty")?;
+            let cfg = unsafe { parse_config(config) };
+            let listing = runtime()?.block_on(scan::direct_listing(&raw_path, &cfg))?;
+            let (sketch_ptr, sketch_len) = into_owned_bytes(listing.files.size_sketch_bytes());
+            let dir_created = listing.created_at.map(|t| to_epoch(t).0);
+            let dir_mtime = listing.modified_at.map(to_epoch);
+            Ok(FsMetaDirectListingResult {
+                direct_files: to_ffi_dir_stats(&listing.files),
+                size_sketch: sketch_ptr,
+                size_sketch_len: sketch_len,
+                has_dir_created_at: dir_created.is_some(),
+                dir_created_at_sec: dir_created.unwrap_or(0),
+                has_dir_mtime: dir_mtime.is_some(),
+                dir_mtime_sec: dir_mtime.map_or(0, |(s, _)| s),
+                dir_mtime_nsec: dir_mtime.map_or(0, |(_, ns)| ns),
+                error_message: ptr::null_mut(),
+            })
+        },
+        |err| FsMetaDirectListingResult {
+            direct_files: FsMetaDirStats::default(),
+            size_sketch: ptr::null_mut(),
+            size_sketch_len: 0,
+            has_dir_created_at: false,
+            dir_created_at_sec: 0,
+            has_dir_mtime: false,
+            dir_mtime_sec: 0,
+            dir_mtime_nsec: 0,
+            error_message: to_c_string(err),
+        },
+    )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fs_meta_free_direct_listing(result: *mut FsMetaDirectListingResult) {
+    if let Some(res) = unsafe { result.as_mut() } {
+        unsafe {
+            free_owned_bytes(&mut res.size_sketch, &mut res.size_sketch_len);
             free_c_string(&mut res.error_message);
         }
     }
