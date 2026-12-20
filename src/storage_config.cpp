@@ -115,7 +115,7 @@ unique_ptr<GlobalTableFunctionState> InitSingleRowState(ClientContext &context, 
 bool ConsumeSingleRow(TableFunctionInput &data_p, DataChunk &output) {
 	auto &gstate = data_p.global_state->Cast<SingleRowGlobalState>();
 	if (gstate.done) {
-		output.SetCardinality(0);
+		output.CheckCardinality(0);
 		return false;
 	}
 	gstate.done = true;

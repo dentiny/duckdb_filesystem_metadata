@@ -15,7 +15,6 @@
 
 #include <cstdlib>
 #include <cstring>
-#include <memory>
 #include <mutex>
 
 namespace duckdb {
@@ -28,7 +27,7 @@ constexpr int64_t DEFAULT_UI_PORT = 0;
 
 struct UiDatabaseHolder {
 	std::mutex mu;
-	std::weak_ptr<DatabaseInstance> db;
+	weak_ptr<DatabaseInstance> db;
 };
 
 UiDatabaseHolder &GetUiDbHolder() {
@@ -100,13 +99,13 @@ string ValueToJson(const Value &val) {
 
 string QueryResultToJson(QueryResult &res) {
 	vector<string> rows_json;
-	const auto &names = res.names;
+	const auto &names = res.GetNames();
 	while (auto chunk = res.Fetch()) {
 		for (idx_t r = 0; r < chunk->size(); r++) {
 			vector<string> fields;
 			fields.reserve(names.size());
 			for (idx_t c = 0; c < names.size(); c++) {
-				fields.push_back(StringUtil::Format("%s:%s", EscapeJsonString(names[c]),
+				fields.push_back(StringUtil::Format("%s:%s", EscapeJsonString(names[c].GetIdentifierName()),
 				                                    ValueToJson(chunk->GetValue(c, r))));
 			}
 			rows_json.push_back(StringUtil::Format("{%s}", StringUtil::Join(fields, ",")));
@@ -117,7 +116,7 @@ string QueryResultToJson(QueryResult &res) {
 
 char *UiQueryCallback(const char *sql, void * /*user_data*/, char **out_error) {
 	try {
-		std::shared_ptr<DatabaseInstance> db;
+		shared_ptr<DatabaseInstance> db;
 		{
 			auto &holder = GetUiDbHolder();
 			std::lock_guard<std::mutex> lock(holder.mu);
@@ -151,21 +150,21 @@ struct UiStartBindData : public TableFunctionData {
 	uint16_t port = static_cast<uint16_t>(DEFAULT_UI_PORT);
 };
 
-void SetUiStatusSchema(vector<string> &names, vector<LogicalType> &return_types) {
+void SetUiStatusSchema(vector<Identifier> &names, vector<LogicalType> &return_types) {
 	names = {"running", "host", "port", "url"};
 	return_types = {LogicalType::BOOLEAN, LogicalType::VARCHAR, LogicalType::USMALLINT, LogicalType::VARCHAR};
 }
 
 void WriteUiStatusRow(DataChunk &output, const FsMetaUiStatus &status) {
-	output.SetValue(0, 0, Value::BOOLEAN(status.running));
-	output.SetValue(1, 0, status.host ? Value(string(status.host)) : Value(LogicalType::VARCHAR));
-	output.SetValue(2, 0, status.running ? Value::USMALLINT(status.port) : Value(LogicalType::USMALLINT));
-	output.SetValue(3, 0, status.url ? Value(string(status.url)) : Value(LogicalType::VARCHAR));
-	output.SetCardinality(1);
+	output.data[0].Append(Value::BOOLEAN(status.running));
+	output.data[1].Append(status.host ? Value(string(status.host)) : Value(LogicalType::VARCHAR));
+	output.data[2].Append(status.running ? Value::USMALLINT(status.port) : Value(LogicalType::USMALLINT));
+	output.data[3].Append(status.url ? Value(string(status.url)) : Value(LogicalType::VARCHAR));
+	output.CheckCardinality(1);
 }
 
 unique_ptr<FunctionData> UiStartBind(ClientContext &context, TableFunctionBindInput &input,
-                                     vector<LogicalType> &return_types, vector<string> &names) {
+                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto bind_data = make_uniq<UiStartBindData>();
 	bind_data->host = ExtractOptionalStringParam(input.named_parameters, "host", DEFAULT_UI_HOST);
 	bind_data->port = static_cast<uint16_t>(
@@ -179,7 +178,7 @@ void UiStartExecute(ClientContext &context, TableFunctionInput &data_p, DataChun
 		return;
 	}
 	const auto &bind_data = data_p.bind_data->Cast<UiStartBindData>();
-	std::weak_ptr<DatabaseInstance> prev_db;
+	weak_ptr<DatabaseInstance> prev_db;
 	{
 		auto &holder = GetUiDbHolder();
 		std::lock_guard<std::mutex> lock(holder.mu);
@@ -199,7 +198,7 @@ void UiStartExecute(ClientContext &context, TableFunctionInput &data_p, DataChun
 }
 
 unique_ptr<FunctionData> UiNoArgBind(ClientContext &context, TableFunctionBindInput &input,
-                                     vector<LogicalType> &return_types, vector<string> &names) {
+                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
 	SetUiStatusSchema(names, return_types);
 	return nullptr;
 }
@@ -235,8 +234,9 @@ void UiStatusExecute(ClientContext &context, TableFunctionInput &data_p, DataChu
 
 void RegisterUiFunctions(ExtensionLoader &loader) {
 	TableFunction start_fn("fs_ui_start", {}, UiStartExecute, UiStartBind, InitSingleRowState);
-	start_fn.named_parameters["host"] = LogicalType::VARCHAR;
-	start_fn.named_parameters["port"] = LogicalType::BIGINT;
+	start_fn.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
+		options.Add("host", LogicalType::VARCHAR).Add("port", LogicalType::BIGINT);
+	});
 	loader.RegisterFunction(start_fn);
 
 	TableFunction stop_fn("fs_ui_stop", {}, UiStopExecute, UiNoArgBind, InitSingleRowState);
